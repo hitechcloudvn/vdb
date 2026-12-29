@@ -286,6 +286,76 @@ def t_opensearch(api, pid):
     i.delete()
 
 
+def t_suco(api, pid):
+    """Node chính mất hẳn: tự chuyển sang replica, giữ dữ liệu, rồi dựng lại replica mới."""
+    def one(engine, write, read):
+        i = Inst(api, pid, engine, node_count=2)
+        pw = i.pw(i.info()["users"][0]["name"])
+        port = i.port()
+        write(port, pw, "truoc")
+        time.sleep(3)
+        dead = next(m["id"] for m in i.info()["members"] if m["role"] == "primary")
+        subprocess.run(["docker", "rm", "-f", f"vdb-{dead}"], capture_output=True, check=True)
+        t = time.time()
+        while next(m["id"] for m in i.info()["members"] if m["role"] == "primary") == dead:
+            assert time.time() - t < 180, "không tự chuyển"
+            time.sleep(1)
+        i.wait()
+        print(f"      {engine}: ghi lại được sau {time.time() - t:.0f}s", flush=True)
+        assert "truoc" in read(port, pw) and i.port() == port
+        write(port, pw, "sau")
+        while not all(m["healthy"] and m["state"] == "ready" for m in i.info()["members"]):
+            assert time.time() - t < 400, i.info()["members"]
+            time.sleep(2)
+        time.sleep(3)
+        assert "sau" in read(i.port("ro"), pw)
+        i.delete()
+    def pg(port, pw, sql):
+        return client("postgres:17-alpine", f'psql -X -v ON_ERROR_STOP=1 "host=localhost port={port} user=vdbadmin dbname=defaultdb sslmode=verify-full sslrootcert=/ca/ca.pem" -Atc "$SQL"', PGPASSWORD=pw, SQL=sql)
+    def my(port, pw, sql):
+        return client("mysql:8.4", f'mysql -h localhost --protocol=TCP -P {port} -u vdbadmin --ssl-mode=VERIFY_IDENTITY --ssl-ca=/ca/ca.pem defaultdb -Ne "$SQL"', MYSQL_PWD=pw, SQL=sql)
+    def kv(port, pw, cmd):
+        return client("valkey/valkey:8.1-alpine", f"valkey-cli -h localhost -p {port} --tls --cacert /ca/ca.pem {cmd}", REDISCLI_AUTH=pw)
+    make = "CREATE TABLE IF NOT EXISTS s (v varchar(9)); INSERT INTO s VALUES ('%s')"
+    one("postgresql", lambda p, w, v: pg(p, w, make % v), lambda p, w: pg(p, w, "SELECT v FROM s"))
+    one("mysql", lambda p, w, v: my(p, w, make % v), lambda p, w: my(p, w, "SELECT v FROM s"))
+    one("valkey", lambda p, w, v: kv(p, w, f"RPUSH s {v}"), lambda p, w: kv(p, w, "LRANGE s 0 -1"))
+
+
+def t_thanhtoan(api, pid):
+    """Trả trước, tạm ngưng khi quá hạn, mở lại khi trả. Cần VDB_REQUIRE_PAYMENT=true và DATABASE_URL."""
+    admin = Api("staff", "admin@example.com")
+    sql = lambda q: client("postgres:17-alpine", 'psql -X -v ON_ERROR_STOP=1 "$U" -Atc "$SQL"', U=os.environ["DATABASE_URL"], SQL=q)
+    id = api("POST", f"/projects/{pid}/instances", {"name": "e2e-tra-truoc", "engine": "valkey", "region_id": "HCM-01", "plan_id": "valkey-starter", "allowed_cidrs": ["127.0.0.1"]})
+    assert id["state"] == "awaiting_payment", "máy chủ không bật VDB_REQUIRE_PAYMENT"
+    i = Inst.__new__(Inst)
+    i.api, i.engine, i.id = api, "valkey", id["id"]
+    inv = lambda k: next(v for v in api("GET", f"/projects/{pid}/invoices") if v["instance_id"] == i.id and v["kind"] == k)
+    first = inv("new")
+    assert first["total_vnd"] == first["subtotal_vnd"] * 11 // 10 and not i.info()["members"]
+    api("POST", f"/admin/invoices/{first['id']}/pay", {"reference": "GD1"}, expect=403)
+    admin("POST", f"/admin/invoices/{first['id']}/pay", {"reference": "GD1"})
+    i.wait()
+    port, pw = i.port(), i.pw("default")
+    kv = lambda c, ok=True: client("valkey/valkey:8.1-alpine", f"valkey-cli -h localhost -p {port} --tls --cacert /ca/ca.pem {c}", ok, REDISCLI_AUTH=pw)
+    kv("SET a con-day")
+    sql(f"UPDATE instances SET period_end = now() - interval '10 days' WHERE id = '{i.id}'")
+    end = time.time() + 150
+    while i.info()["instance"]["state"] != "suspended":
+        assert time.time() < end, "không tạm ngưng"
+        time.sleep(2)
+    time.sleep(3)
+    kv("GET a", ok=False)
+    api("POST", f"/instances/{i.id}/actions/start", {}, expect=409)
+    admin("POST", f"/admin/invoices/{inv('renewal')['id']}/pay", {"reference": "GD2"})
+    i.wait()
+    assert "con-day" in kv("GET a")
+    api("PUT", f"/instances/{i.id}/plan", {"plan_id": "valkey-standard"})
+    i.wait()
+    assert inv("change")["subtotal_vnd"] > 0 and "con-day" in kv("GET a")
+    i.delete()
+
+
 def setup():
     admin = Api("staff", "admin@example.com")
     admin("PUT", "/admin/regions/HCM-01", {"public_host": "localhost", "enabled": True})
@@ -306,7 +376,7 @@ def setup():
 
 
 def main():
-    names = sys.argv[1:] or [k[2:] for k in globals() if k.startswith("t_")]
+    names = sys.argv[1:] or [k[2:] for k in globals() if k.startswith("t_") and k != "t_thanhtoan"]
     api, pid = setup()
     failed = []
     def run(n):

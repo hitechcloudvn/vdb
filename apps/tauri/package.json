@@ -1,0 +1,10 @@
+{
+  "name": "vdb-app",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "tauri": "tauri",
+    "web": "cd ../../web && VDB_APP=native npx vite build"
+  },
+  "devDependencies": { "@tauri-apps/cli": "2.13.1" }
+}

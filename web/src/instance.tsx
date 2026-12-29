@@ -1,6 +1,7 @@
 import { type ReactNode, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { isAdmin, isNative, type Obj, session, useGet, useSend } from "./api";
+import { openExternal } from "./native";
 import { LineChart } from "./chart";
 import { ACCESS, Badge, bytes, Code, Copy, day, Dialog, ENGINE, EngineMark, Err, Field, Head, Health, Load, OPS, Panel, ram, Table, vnd, when } from "./ui";
 
@@ -78,7 +79,7 @@ function Connect({ d, id }: P) {
       {i.engine === "kafka" && main && <p>Bootstrap servers <Copy text={eps.map((x: Obj) => `${host}:${x.public_port}`).join(",")} /></p>}</Panel>
     <Panel title="Đăng nhập"><dl><dt>User</dt><dd>{u?.name} {u && <Copy text={u.name} />}</dd><dt>Mật khẩu</dt><dd>{u && <Password id={id} name={u.name} can={d.can_write} />}</dd>
       {d.databases[0] && <><dt>Database</dt><dd>{d.databases.join(", ")}</dd></>}
-      <dt>Mã hoá</dt><dd>Bắt buộc TLS. <a href={`${session.server}/api/v1/ca.pem`} {...(isNative ? { target: "_blank" } : { download: true })}>Tải chứng thư CA</a></dd></dl></Panel></div>
+      <dt>Mã hoá</dt><dd>Bắt buộc TLS. {isNative ? <button className="link" onClick={() => openExternal(`${session.server}/api/v1/ca.pem`)}>Tải chứng thư CA</button> : <a href="/api/v1/ca.pem" download>Tải chứng thư CA</a>}</dd></dl></Panel></div>
     <Panel title="IP được phép kết nối" action={d.can_write && <button onClick={() => setCidr(true)}>Sửa</button>}>
       {i.allowed_cidrs.length ? <p className="row">{i.allowed_cidrs.map((c: string) => <code key={c}>{c}</code>)}</p> : <p className="warn">Chưa cho phép IP nào nên mọi kết nối đều bị chặn.</p>}</Panel>
     {main && <Panel title="Lệnh kết nối"><div className="stack">{samples(i.engine, host, main.public_port, u?.name ?? "", d.databases[0] ?? "").map(([n, s]) => <div key={n} className="stack" style={{ gap: 5 }}><small>{n}</small><Code>{s}</Code></div>)}</div></Panel>}

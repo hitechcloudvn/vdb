@@ -1,0 +1,44 @@
+# Mặt phẳng điều khiển trên một máy. Các node chạy cơ sở dữ liệu là máy khác, khai báo ở trang quản trị.
+# Chép vdb.env.example thành vdb.env rồi điền trước khi chạy: docker compose up -d
+services:
+  meta:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: vdb
+      POSTGRES_DB: vdb
+      POSTGRES_PASSWORD: ${META_PASSWORD:?đặt META_PASSWORD trong file .env}
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [meta:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U vdb]
+      interval: 5s
+
+  control:
+    build: ..
+    image: hitechcloud/vdb-server
+    restart: unless-stopped
+    depends_on: { meta: { condition: service_healthy } }
+    env_file: vdb.env
+    environment:
+      DATABASE_URL: postgres://vdb:${META_PASSWORD}@meta:5432/vdb
+      VDB_ROLES: api,worker
+      VDB_TRUST_PROXY: "true"
+    # Chỉ mở cho reverse proxy (Nginx, Caddy) trên cùng máy; TLS kết thúc ở đó.
+    ports: ["127.0.0.1:8080:8080"]
+    volumes: ["/etc/vdb/nodes:/etc/vdb/nodes:ro"]
+
+  # Gateway dùng mạng của máy chủ để thấy IP thật của khách và nghe cả dải cổng 20000-29999.
+  gateway:
+    image: hitechcloud/vdb-server
+    restart: unless-stopped
+    depends_on: [control]
+    network_mode: host
+    env_file: vdb.env
+    environment:
+      DATABASE_URL: postgres://vdb:${META_PASSWORD}@127.0.0.1:5432/vdb
+      VDB_ROLES: gateway
+    ulimits: { nofile: 1048576 }
+
+volumes:
+  meta:
