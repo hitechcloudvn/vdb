@@ -30,11 +30,16 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf
       - run: corepack enable && pnpm install --frozen-lockfile
         working-directory: web
-      - run: npm ci && npx tauri build ${{ matrix.args }}
+      - run: |
+          # Tauri coi biến rỗng là có chứng thư. Không có chứng thư thì ký tạm (ad-hoc), macOS sẽ cảnh báo khi mở.
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+            export APPLE_SIGNING_IDENTITY=-
+          fi
+          npm ci && npx tauri build ${{ matrix.args }}
         working-directory: apps/tauri
         shell: bash
         env:
-          # Bỏ trống thì bản macOS không được ký.
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
