@@ -65,12 +65,30 @@ Mã giảm giá quản lý ở trang quản trị, áp dụng cho hoá đơn đ�
 - Thao tác lỗi hiện ở trang quản trị, **Thao tác**, kèm nút thử lại.
 - Tắt tự chuyển đổi khi bảo trì lớn: `VDB_AUTO_FAILOVER=false`.
 
+## Khôi phục PostgreSQL về thời điểm
+
+Khách bật ở tab Sao lưu, instance khởi động lại một lần. Từ đó PostgreSQL cất từng file WAL vào `vdb-wal` trong volume, máy điều phối gom lên `VDB_BACKUP_URL` mỗi phút và chụp một bản nền mỗi 24 giờ, đều nằm dưới `pitr/<instance>/`.
+
+- Dữ liệu mới nhất khôi phục được trễ khoảng một phút so với hiện tại.
+- Thời gian giữ theo `backup_retention_days` của instance, kho giữ thêm tối đa một ngày cho bản nền đầu.
+- Kho sao lưu hỏng thì WAL nằm lại trong ổ đĩa của khách và chiếm chỗ. Cột `pitr_error` của bảng `instances` ghi lỗi gần nhất, tab Sao lưu cũng hiện lỗi này.
+- Chuỗi WAL bị thiếu một đoạn thì máy điều phối tự chụp bản nền mới. Khoảng bị thiếu không chọn để khôi phục được.
+- Khôi phục luôn tạo instance mới, cùng phiên bản với nguồn, không ghi đè instance cũ.
+
+## Email
+
+| Biến | Ý nghĩa |
+| --- | --- |
+| `VDB_SMTP_URL` | `smtps://user:mật-khẩu@smtp.example.com:465`, hoặc `smtp://…:587?tls=required`. Trống thì không gửi thư |
+| `VDB_MAIL_FROM` | Địa chỉ gửi, mặc định `HiTechCloud vDB <no-reply@hitechcloud.vn>` |
+
+Ký tự đặc biệt trong mật khẩu phải viết dạng phần trăm (`@` thành `%40`). Thư chờ nằm trong bảng `mails`, gửi lại tối đa 8 lần trong khoảng 2 giờ rồi bỏ. Tên miền gửi cần có SPF và DKIM.
+
 ## Giới hạn hiện tại
 
-- Chưa khôi phục về thời điểm bất kỳ (PITR), chỉ về bản sao lưu.
+- Khôi phục về thời điểm bất kỳ chỉ có cho PostgreSQL. MySQL và MariaDB khôi phục về bản sao lưu.
 - Kafka và OpenSearch chưa có sao lưu và chưa thêm bớt node được khi đang chạy.
-- Chưa gửi email mời thành viên hay nhắc hoá đơn.
-- Chưa có provider Terraform và OpenSearch Dashboards.
+- Chưa có provider Terraform (dùng `vdb apply`) và OpenSearch Dashboards.
 - `VDB_ALLOW_PRIVATE_TARGETS=true` tắt kiểm tra địa chỉ nội bộ của webhook và máy chủ nguồn khi chuyển dữ liệu, chỉ dùng để phát triển.
 
 ## Giấy phép engine

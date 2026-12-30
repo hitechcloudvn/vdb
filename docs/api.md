@@ -31,6 +31,16 @@ Danh sách đầy đủ nằm ở trang **REST API** trong portal và ở `/api/
 
 `PUT /instances/{id}/version` nâng tại chỗ Redis, Valkey, Kafka, OpenSearch và vCAS, không hạ lại được. PostgreSQL, MySQL và MariaDB: sao lưu, rồi tạo instance mới với `restore_backup_id` và `version` mong muốn.
 
+### Khôi phục về thời điểm
+
+Bật bằng `PUT /instances/{id}/pitr` với `{"enabled": true}` (chỉ PostgreSQL, instance khởi động lại một lần). Khi trường `pitr` của `GET /instances/{id}` có `from` và `until` thì tạo instance mới với:
+
+```json
+{"name": "don-hang-truoc-su-co", "engine": "postgresql", "plan_id": "postgresql-standard", "region_id": "HCM-01", "restore_point": {"instance_id": "…", "at": "2027-01-31T08:30:00+07:00"}}
+```
+
+User của instance cũ được giữ cùng mật khẩu, riêng `vdbadmin` có mật khẩu mới.
+
 ### Webhook cảnh báo
 
 Mỗi tin là một `POST` JSON:
@@ -74,3 +84,33 @@ vdb connect don-hang
 ```
 
 `vdb --help` liệt kê mọi lệnh. Thêm `--json` để dùng trong script. `VDB_TOKEN` và `VDB_SERVER` thay được cho bước đăng nhập.
+
+### Khai báo bằng file
+
+```yaml
+# vdb.yaml
+instances:
+  - name: don-hang
+    engine: postgresql
+    plan: postgresql-standard
+    region: HCM-01
+    version: "17"
+    nodes: 2
+    allow: [203.0.113.10, 198.51.100.0/24]
+    params: { work_mem: 8192 }
+    tags: [env:prod, nhom:ban-hang]
+    backup: { enabled: true, hour: 19, keep_days: 14 }  # giờ UTC
+    pitr: true
+    protect: true
+    databases: [shop]
+```
+
+```bash
+vdb apply -f vdb.yaml --dry-run
+```
+
+```bash
+vdb apply -f vdb.yaml
+```
+
+Lệnh tìm instance theo tên, tạo cái chưa có và sửa phần khác với file. Trường không ghi trong file được giữ nguyên. Lệnh không bao giờ xoá instance hay database, kể cả khi bạn bỏ chúng khỏi file. Đổi gói, số node hoặc phiên bản có thể ngắt kết nối và phát sinh hoá đơn, nên hãy xem trước bằng `--dry-run`.

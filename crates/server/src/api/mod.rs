@@ -2,6 +2,7 @@ mod admin;
 mod advice;
 mod features;
 mod instances;
+mod more;
 mod openapi;
 mod projects;
 
@@ -35,7 +36,7 @@ async fn catalog(State(app): State<Shared>) -> ApiResult<Json<Value>> {
         v["versions"] = versions.iter().filter(|x| x.0 == e.as_str()).map(|x| json!({"version": x.1, "is_default": x.2, "note": x.3})).collect();
         v
     }).collect();
-    Ok(Json(json!({"engines": engines, "plans": plans, "regions": regions, "vat_percent": app.cfg.vat_percent, "cycles": crate::billing::CYCLES})))
+    Ok(Json(json!({"engines": engines, "plans": plans, "regions": regions, "email": app.smtp.is_some(), "vat_percent": app.cfg.vat_percent, "cycles": crate::billing::CYCLES})))
 }
 
 /// IP mà gateway sẽ thấy khi khách kết nối từ cùng máy này.
@@ -102,6 +103,11 @@ pub fn router(app: Shared) -> Router {
         .route("/instances/{id}/version", put(instances::change_version))
         .route("/instances/{id}/import", post(instances::import))
         .route("/instances/{id}/advice", get(advice::get))
+        .route("/instances/{id}/pitr", put(more::set_pitr))
+        .route("/projects/{pid}/costs", get(more::costs))
+        .route("/projects/{pid}/invoices.csv", get(more::invoices_csv))
+        .route("/projects/{pid}/audit.csv", get(more::audit_csv))
+        .route("/announcements", get(more::announcements))
         .route("/openapi.json", get(openapi::spec))
         .nest("/admin", admin::router())
         .fallback(|| async { ApiError::NotFound("đường dẫn") })

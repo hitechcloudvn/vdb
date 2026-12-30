@@ -22,7 +22,7 @@ pub async fn alerts(State(app): State<Shared>, a: Auth, Path(pid): Path<Uuid>) -
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NewChannel { name: String, kind: String, url: Option<String>, token: Option<String>, chat_id: Option<String> }
+pub struct NewChannel { name: String, kind: String, url: Option<String>, token: Option<String>, chat_id: Option<String>, email: Option<String> }
 pub async fn create_channel(State(app): State<Shared>, a: Auth, Path(pid): Path<Uuid>, Json(b): Json<NewChannel>) -> Res {
     a.project(&app, pid, Role::Operator).await?;
     names::label(&b.name).map_err(bad)?;
@@ -42,7 +42,15 @@ pub async fn create_channel(State(app): State<Shared>, a: Auth, Path(pid): Path<
             }
             json!({"token": t, "chat_id": c})
         }
-        _ => return Err(bad("Loại kênh phải là webhook hoặc telegram")),
+        "email" => {
+            if app.smtp.is_none() { return Err(bad("Hệ thống chưa bật gửi email")); }
+            // Chỉ gửi cho thành viên, để không dùng cảnh báo làm công cụ gửi thư rác.
+            let email = b.email.unwrap_or_default().trim().to_lowercase();
+            let member: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM project_members m JOIN users u ON u.id = m.user_id WHERE m.project_id = $1 AND lower(u.email) = $2)").bind(pid).bind(&email).fetch_one(&app.db).await?;
+            if !member { return Err(bad("Chỉ gửi được tới email của thành viên trong project")); }
+            json!({"email": email})
+        }
+        _ => return Err(bad("Loại kênh phải là webhook, telegram hoặc email")),
     };
     let id = Uuid::now_v7();
     sqlx::query("INSERT INTO alert_channels (id, project_id, kind, name, target) VALUES ($1,$2,$3,$4,$5)").bind(id).bind(pid).bind(&b.kind).bind(&b.name).bind(app.vault.seal(&target.to_string())).execute(&app.db).await?;
