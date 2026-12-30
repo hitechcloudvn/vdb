@@ -6,6 +6,7 @@ members = ["crates/core", "crates/server", "crates/cli"]
 version = "0.3.0"
 edition = "2024"
 publish = false
+license = "Apache-2.0"
 
 [workspace.dependencies]
 vdb-core = { path = "crates/core" }

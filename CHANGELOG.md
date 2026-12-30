@@ -1,5 +1,9 @@
 # Thay đổi
 
+## Chưa phát hành
+
+- Mã nguồn theo giấy phép Apache-2.0
+
 ## 0.3.0
 
 - Khôi phục PostgreSQL về thời điểm bất kỳ (PITR): dựng instance mới với dữ liệu tại đúng giây đã chọn

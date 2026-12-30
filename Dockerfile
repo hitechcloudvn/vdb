@@ -17,6 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
  && useradd --system --uid 10001 vdb
 COPY --from=server /src/target/release/vdb-server /usr/local/bin/
 COPY --from=web /src/web/dist /srv/web
+COPY LICENSE NOTICE /usr/share/doc/vdb/
 ENV VDB_WEB_DIR=/srv/web VDB_LISTEN=0.0.0.0:8080
 USER vdb
 EXPOSE 8080

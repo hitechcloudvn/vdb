@@ -63,3 +63,7 @@ python3 tests/e2e.py
 - [Vận hành](docs/van-hanh.md): cài đặt, thêm node, SSO, sao lưu, thanh toán, giới hạn hiện tại
 - [API và dòng lệnh](docs/api.md)
 - [Build và ký ứng dụng](docs/ung-dung.md)
+
+## Giấy phép
+
+[Apache License 2.0](LICENSE). Giấy phép không bao gồm quyền dùng tên và logo HiTechCloud. Các engine cơ sở dữ liệu và thư viện đi kèm theo giấy phép riêng của từng dự án.
