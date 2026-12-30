@@ -1,39 +1,59 @@
+<p align="center"><img src="docs/presentation/images/banner-en.png" alt="HiTechCloud vDB: Cloud databases that customers create, back up and scale themselves, across eight engines"></p>
+
 # HiTechCloud vDB
 
-Nền tảng Cloud Database: khách tự tạo và quản lý PostgreSQL, MySQL, MariaDB, Redis, Valkey, Kafka, OpenSearch và vCAS (Memcached) qua web, ứng dụng, dòng lệnh hoặc REST API.
+**English** · [Tiếng Việt](README.vi.md)
 
-| Phần | Vị trí | Công nghệ |
+HiTechCloud vDB is a cloud database platform. Customers create and manage PostgreSQL, MySQL, MariaDB, Redis, Valkey, Kafka, OpenSearch and vCAS (Memcached) from the web, an app, the command line or a REST API. The platform runs each instance on your Docker nodes, puts it behind a TLS gateway, takes backups and moves to a replica when the primary node fails.
+
+**Showcase**: [features, flow, components](docs/presentation/SHOWCASE.md) · **Overview deck**: [PowerPoint](docs/presentation/vdb-en.pptx), [PDF](docs/presentation/vdb-en.pdf)
+
+<p align="center"><img src="docs/presentation/images/features-en.png" alt="What customers get: Eight engines; Replicas and failover; Backup and recovery; Tools on the web; Alerts and metrics; Projects and billing"></p>
+
+<p align="center">
+<img src="docs/presentation/images/shot-create.png" width="32%" alt="Create an instance: engine, plan, price">
+<img src="docs/presentation/images/shot-instance.png" width="32%" alt="Connection details of a sample PostgreSQL instance">
+<img src="docs/presentation/images/shot-admin.png" width="32%" alt="Staff overview on a local trial">
+</p>
+
+## How it works
+
+<p align="center"><img src="docs/presentation/images/flow-en.png" alt="Pick engine and plan → Scheduler chooses nodes → Containers start → Gateway opens a port → Monitoring takes over"></p>
+
+## Features
+
+- Create, change plan, add or remove nodes, stop, restart, change parameters
+- Primary and replica for PostgreSQL, MySQL, MariaDB, Redis and Valkey, automatic failover when the primary node fails, separate read-only port for the replica
+- Three-node clusters for Kafka and OpenSearch
+- TLS required with a private CA, allowed IP list, users with separate rights
+- Scheduled backups, download, restore or clone into a new instance
+- SQL and Redis console on the web, session and slow query lists, session kill, Kafka consumer lag, OpenSearch index list
+- Data import from an external PostgreSQL, MySQL or MariaDB server, engine version upgrade, tuning suggestions
+- PostgreSQL recovery to any exact second
+- Instances declared in a YAML file with `vdb apply`
+- Alerts by webhook, Telegram and email, metrics for Prometheus
+- Labels, cost by group, CSV download
+- REST API with an OpenAPI description at `/api/v1/openapi.json`
+- Projects with several members and three access levels, API tokens, activity log
+- Prepaid invoices, renewal, suspension when overdue, coupons
+
+## Components
+
+| Part | Folder | Technology |
 |---|---|---|
-| Máy chủ: API, điều phối, giám sát, gateway TCP | `crates/server` | Rust, axum, sqlx, bollard |
-| Dòng lệnh `vdb` | `crates/cli` | Rust, clap |
-| Engine, tham số, quy tắc đặt tên dùng chung | `crates/core` | Rust |
-| Trang khách hàng và trang quản trị | `web` | React, Vite |
-| Ứng dụng Windows, macOS, Linux, Android, iOS | `apps/tauri` | Tauri 2 |
-| Ứng dụng HarmonyOS | `apps/harmonyos` | ArkTS |
+| Server: API, orchestration, monitoring, TCP gateway | `crates/server` | Rust, axum, sqlx, bollard |
+| `vdb` command line | `crates/cli` | Rust, clap |
+| Shared engines, parameters and naming rules | `crates/core` | Rust |
+| Customer site and admin site | `web` | React, Vite |
+| Windows, macOS, Linux, Android and iOS apps | `apps/tauri` | Tauri 2 |
+| HarmonyOS app | `apps/harmonyos` | ArkTS |
 
-## Tính năng
+## Local trial
 
-- Tạo, đổi gói, thêm bớt node, dừng, khởi động lại, đổi tham số
-- Primary và replica cho PostgreSQL, MySQL, MariaDB, Redis, Valkey; tự chuyển đổi khi node chính hỏng; cổng riêng cho replica chỉ đọc
-- Cụm 3 node cho Kafka và OpenSearch
-- TLS bắt buộc với CA riêng, danh sách IP được phép, user theo quyền
-- Sao lưu theo lịch, tải về, khôi phục hoặc nhân bản thành instance mới
-- Bảng lệnh SQL và Redis trên web, danh sách phiên và truy vấn chậm, ngắt phiên, độ trễ consumer Kafka, danh sách index OpenSearch
-- Chuyển dữ liệu từ máy chủ PostgreSQL, MySQL, MariaDB bên ngoài; nâng phiên bản engine; gợi ý tối ưu
-- Khôi phục PostgreSQL về đúng giây bất kỳ
-- Khai báo instance bằng file YAML với `vdb apply`
-- Cảnh báo qua webhook, Telegram và email, số liệu cho Prometheus
-- Nhãn, chi phí theo nhóm, tải CSV
-- REST API kèm đặc tả OpenAPI tại `/api/v1/openapi.json`
-- Project nhiều thành viên với ba mức quyền, API token, nhật ký thao tác
-- Hoá đơn trả trước, gia hạn, tạm ngưng khi quá hạn, mã giảm giá
-
-## Chạy thử trên máy
-
-Cần Rust, Node 22 trở lên, pnpm và Docker.
+You need Rust, Node 22 or later, pnpm and Docker.
 
 ```bash
-docker run -d --name vdb-meta -p 127.0.0.1:5499:5432 -e POSTGRES_PASSWORD=vdb -e POSTGRES_DB=vdb postgres:17-alpine
+docker run -d --name vdb-meta -p 127.0.0.1:5499:5432 -e POSTGRES_PASSWORD=dev -e POSTGRES_DB=vdb postgres:17-alpine
 ```
 
 ```bash
@@ -44,9 +64,9 @@ pnpm -C web install --frozen-lockfile && pnpm -C web build
 set -a; . deploy/dev.env; set +a; cargo run -p vdb-server
 ```
 
-Mở `http://localhost:8080` cho khách, `http://localhost:8080/admin/` cho nhân viên. `deploy/dev.env` bật đăng nhập thử không mật khẩu, không dùng cho môi trường thật.
+Open `http://localhost:8080` as a customer and `http://localhost:8080/admin/` as staff. `deploy/dev.env` turns on a passwordless trial login. Do not use it in a real environment.
 
-## Kiểm thử
+## Tests
 
 ```bash
 cargo test --workspace
@@ -56,10 +76,16 @@ cargo test --workspace
 python3 tests/e2e.py
 ```
 
-`tests/e2e.py` tạo instance thật trên Docker và kết nối qua gateway bằng client chính thức. Thêm tên để chỉ chạy một phần, ví dụ `python3 tests/e2e.py valkey canhbao`. `tests/auth.py` kiểm luồng SSO với một máy chủ OIDC giả.
+`tests/e2e.py` creates real instances on Docker and connects through the gateway with the official clients. Add names to run only a part, for example `python3 tests/e2e.py valkey canhbao`. `tests/auth.py` checks the SSO flow against a mock OIDC server.
 
-## Tài liệu
+## Documentation
 
-- [Vận hành](docs/van-hanh.md): cài đặt, thêm node, SSO, sao lưu, thanh toán, giới hạn hiện tại
-- [API và dòng lệnh](docs/api.md)
-- [Build và ký ứng dụng](docs/ung-dung.md)
+These documents are in Vietnamese.
+
+- [Operation](docs/van-hanh.md): installation, adding nodes, SSO, backups, billing, current limits
+- [API and command line](docs/api.md)
+- [Building and signing the apps](docs/ung-dung.md)
+
+## Project documents
+
+[Security policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Support](SUPPORT.md) · [Changelog](CHANGELOG.md)
