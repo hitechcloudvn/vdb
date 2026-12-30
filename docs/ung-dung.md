@@ -13,7 +13,7 @@ Trước khi build: `pnpm -C web install --frozen-lockfile`.
 | iOS | macOS, Xcode, tài khoản Apple Developer | `npx tauri ios init`, rồi `npx tauri ios build` |
 | HarmonyOS | DevEco Studio | xem dưới |
 
-`.github/workflows/apps.yml` build Windows, macOS, Linux, Android và iOS (máy mô phỏng) khi gắn thẻ `v*` hoặc chạy tay.
+`.github/workflows/apps.yml` build Windows, macOS, Linux, Android và iOS (máy mô phỏng) khi gắn thẻ `v*`, khi pull request sửa `apps`, hoặc chạy tay.
 
 ## Ký để phát hành
 

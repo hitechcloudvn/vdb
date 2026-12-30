@@ -3,6 +3,11 @@ on:
   workflow_dispatch:
   push:
     tags: ["v*"]
+  pull_request:
+    paths: ["apps/**", ".github/workflows/apps.yml"]
+concurrency:
+  group: apps-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
