@@ -1,5 +1,5 @@
 //! Hàng đợi thao tác bền vững: mỗi thao tác chạy lại được từ đầu nếu tiến trình chết giữa chừng.
-use crate::{App, Shared, billing, engines::{Cluster, restore_path}, models::*, placement};
+use crate::{App, Shared, billing, engines::{Cluster, import::Source, restore_path}, models::*, placement};
 use anyhow::{Context, Result, bail};
 use futures_util::{StreamExt, TryStreamExt, future::try_join_all};
 use object_store::{ObjectStoreExt, buffered::BufWriter, path::Path as ObjPath};
@@ -65,25 +65,26 @@ async fn keep_lease(app: &App, id: Uuid, worker: &str) {
 
 async fn finish(app: &App, op: &Operation, result: Result<()>) -> Result<()> {
     let Err(e) = result else {
-        sqlx::query("UPDATE operations SET status = 'succeeded', error = NULL, finished_at = now(), lease_until = NULL WHERE id = $1").bind(op.id).execute(&app.db).await?;
+        sqlx::query("UPDATE operations SET payload = payload - 'source', status = 'succeeded', error = NULL, finished_at = now(), lease_until = NULL WHERE id = $1").bind(op.id).execute(&app.db).await?;
         tracing::info!(op = %op.id, kind = op.kind, "xong");
         return Ok(());
     };
     let msg = format!("{e:#}");
     tracing::warn!(op = %op.id, kind = op.kind, attempt = op.attempts, "lỗi: {msg}");
-    if op.attempts < MAX_ATTEMPTS {
+    // Nguồn dữ liệu do khách khai, thử lại ngay thường vẫn lỗi như cũ.
+    if op.attempts < MAX_ATTEMPTS && op.kind != "import" {
         sqlx::query("UPDATE operations SET status = 'queued', error = $2, run_after = now() + interval '20 seconds' * attempts, lease_until = NULL WHERE id = $1")
             .bind(op.id).bind(msg).execute(&app.db).await?;
         return Ok(());
     }
     let mut tx = app.db.begin().await?;
-    sqlx::query("UPDATE operations SET status = 'failed', error = $2, finished_at = now(), lease_until = NULL WHERE id = $1").bind(op.id).bind(&msg).execute(&mut *tx).await?;
+    sqlx::query("UPDATE operations SET payload = payload - 'source', status = 'failed', error = $2, finished_at = now(), lease_until = NULL WHERE id = $1").bind(op.id).bind(&msg).execute(&mut *tx).await?;
     match op.kind.as_str() {
         "backup" => {
             sqlx::query("UPDATE backups SET state = 'failed', error = $2, completed_at = now() WHERE id = ($1->>'backup_id')::uuid").bind(&op.payload).bind(&msg).execute(&mut *tx).await?;
         }
         // Primary vẫn phục vụ, monitor sẽ xếp lại việc dựng replica.
-        "rebuild" => {}
+        "rebuild" | "import" => {}
         _ => set_state(&mut *tx, op.instance_id, state::ERROR, Some("Thao tác gần nhất thất bại, đội vận hành đã được báo")).await?,
     }
     tx.commit().await?;
@@ -162,6 +163,13 @@ async fn execute(app: &App, op: &Operation) -> Result<()> {
         }
         "rebuild" => rebuild_replicas(app, op).await?,
         "backup" => backup(app, op).await?,
+        "import" => {
+            let sealed = op.payload["source"].as_str().context("thiếu thông tin nguồn")?;
+            let src: Source = serde_json::from_str(&app.vault.open(sealed)?)?;
+            step(app, op, &format!("Chép dữ liệu vào {}", src.target)).await?;
+            let ip = crate::alerts::resolve(app, &src.host, src.port).await?[0].ip();
+            crate::engines::import::run(&placement::load(app, id).await?, &src, ip).await?;
+        }
         "delete" => delete(app, op).await?,
         k => bail!("loại thao tác lạ: {k}"),
     }

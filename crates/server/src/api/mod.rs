@@ -1,12 +1,15 @@
 mod admin;
+mod advice;
+mod features;
 mod instances;
+mod openapi;
 mod projects;
 
 use crate::{App, Shared, auth, error::*};
 use axum::{Json, Router, extract::{ConnectInfo, State}, http::{HeaderMap, HeaderValue, Method, header}, routing::{delete, get, post, put}};
 use serde_json::{Value, json};
 use tower_http::{cors::CorsLayer, limit::RequestBodyLimitLayer, services::{ServeDir, ServeFile}, set_header::SetResponseHeaderLayer, trace::TraceLayer};
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use uuid::Uuid;
 use vdb_core::{Engine, params};
 
@@ -37,9 +40,7 @@ async fn catalog(State(app): State<Shared>) -> ApiResult<Json<Value>> {
 
 /// IP mà gateway sẽ thấy khi khách kết nối từ cùng máy này.
 async fn my_ip(State(app): State<Shared>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap) -> Json<Value> {
-    // Chỉ tin mục cuối: do proxy của ta thêm, các mục trước client tự đặt được.
-    let fwd = h.get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit(',').next()).and_then(|v| v.trim().parse::<IpAddr>().ok());
-    let ip = fwd.filter(|_| app.cfg.trust_proxy).unwrap_or(peer.ip()).to_canonical();
+    let ip = crate::limit::client_ip(app.cfg.trust_proxy, &h, peer);
     Json(json!({"ip": ip.to_string()}))
 }
 
@@ -86,10 +87,27 @@ pub fn router(app: Shared) -> Router {
         .route("/instances/{id}/topics/{name}", delete(instances::delete_topic))
         .route("/instances/{id}/backups", post(instances::backup))
         .route("/backups/{id}", delete(instances::delete_backup))
+        .route("/backups/{id}/files/{file}", get(features::download))
+        .route("/instances/{id}/insights", get(features::insights))
+        .route("/instances/{id}/sessions/{sid}", delete(features::kill_session))
+        .route("/instances/{id}/query", post(features::query))
+        .route("/projects/{pid}/quote", post(instances::quote))
+        .route("/projects/{pid}/metrics", get(features::prometheus))
+        .route("/projects/{pid}/alerts", get(features::alerts))
+        .route("/projects/{pid}/alerts/channels", post(features::create_channel))
+        .route("/projects/{pid}/alerts/channels/{id}", delete(features::delete_channel))
+        .route("/projects/{pid}/alerts/channels/{id}/test", post(features::test_channel))
+        .route("/projects/{pid}/alerts/rules", post(features::create_rule))
+        .route("/projects/{pid}/alerts/rules/{id}", delete(features::delete_rule))
+        .route("/instances/{id}/version", put(instances::change_version))
+        .route("/instances/{id}/import", post(instances::import))
+        .route("/instances/{id}/advice", get(advice::get))
+        .route("/openapi.json", get(openapi::spec))
         .nest("/admin", admin::router())
         .fallback(|| async { ApiError::NotFound("đường dẫn") })
         .layer(SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-store")))
         .layer(RequestBodyLimitLayer::new(256 * 1024))
+        .layer(axum::middleware::from_fn_with_state(app.clone(), crate::limit::layer))
         // Không cho phép credentials: ứng dụng dùng Bearer, cookie của trình duyệt không đi kèm.
         .layer(CorsLayer::new()
             .allow_origin(app.cfg.app_origins.iter().filter_map(|o| o.parse().ok()).collect::<Vec<HeaderValue>>())

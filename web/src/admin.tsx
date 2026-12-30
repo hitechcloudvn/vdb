@@ -8,11 +8,11 @@ import { Badge, day, Dialog, ENGINE, EngineMark, Field, Head, Health, Load, OPS,
 
 export default function Admin({ me }: { me: Obj }) {
   const can = me.user.staff_role === "admin";
-  return <Shell nav={[["/", "Tổng quan"], ["/instance", "Instance"], ["/thao-tac", "Thao tác"], ["/may-chu", "Máy chủ"], ["/vung", "Vùng"], ["/goi", "Gói và giá"], ["/phien-ban", "Phiên bản"], ["/project", "Project"], ["/tai-khoan", "Tài khoản"], ["/hoa-don", "Hoá đơn"], ["/nhat-ky", "Nhật ký"]]}
+  return <Shell nav={[["/", "Tổng quan"], ["/instance", "Instance"], ["/thao-tac", "Thao tác"], ["/may-chu", "Máy chủ"], ["/vung", "Vùng"], ["/goi", "Gói và giá"], ["/phien-ban", "Phiên bản"], ["/project", "Project"], ["/tai-khoan", "Tài khoản"], ["/hoa-don", "Hoá đơn"], ["/giam-gia", "Mã giảm giá"], ["/nhat-ky", "Nhật ký"]]}
     side={<><span>{me.user.email}</span><button className="link" onClick={logout}>Đăng xuất</button></>}><Routes>
     <Route path="/" element={<Overview />} /><Route path="/instance" element={<Instances />} /><Route path="/i/:id" element={<InstancePage />} /><Route path="/thao-tac" element={<Ops />} />
     <Route path="/may-chu" element={<Nodes can={can} />} /><Route path="/vung" element={<Regions can={can} />} /><Route path="/goi" element={<Plans can={can} />} /><Route path="/phien-ban" element={<Versions can={can} />} />
-    <Route path="/project" element={<Projects can={can} />} /><Route path="/tai-khoan" element={<Users can={can} />} /><Route path="/hoa-don" element={<Invoices can={can} />} /><Route path="/nhat-ky" element={<Audit />} />
+    <Route path="/project" element={<Projects can={can} />} /><Route path="/tai-khoan" element={<Users can={can} />} /><Route path="/hoa-don" element={<Invoices can={can} />} /><Route path="/giam-gia" element={<Coupons can={can} />} /><Route path="/nhat-ky" element={<Audit />} />
     <Route path="*" element={<Navigate to="/" replace />} /></Routes></Shell>;
 }
 
@@ -114,5 +114,15 @@ function Invoices({ can }: { can: boolean }) {
   return <><Page title="Hoá đơn" path="/admin/invoices" search cols={["Số", "Project", "Nội dung", "Hạn trả", "Tổng gồm VAT", "Trạng thái", ""]}
     row={(v) => [<b>VDB-{v.number}</b>, v.project_name, v.description, day(v.due_at), vnd(v.total_vnd), <span><Badge s={v.status} />{v.payment_ref && <small style={{ display: "block" }}>{v.payment_ref}</small>}</span>, can && v.status === "unpaid" && <button className="link" onClick={() => setE(v)}>Ghi nhận thanh toán</button>]} />
     {e && <Dialog title={`Thanh toán VDB-${e.number}`} submit="Ghi nhận đã thu" busy={s.isPending} error={s.error} onClose={() => setE(null)} onSubmit={(f) => s.mutate(["POST", `/admin/invoices/${e.id}/pay`, { reference: f.get("ref") }])}><p>Đã thu đủ <b>{vnd(e.total_vnd)}</b> của {e.project_name}. Không hoàn tác được.</p><T name="ref" label="Mã giao dịch" /></Dialog>}</>;
+}
+function Coupons({ can }: { can: boolean }) {
+  const [e, setE] = useState<Obj | null>(null);
+  const s = useSend(() => setE(null));
+  return <><Page title="Mã giảm giá" path="/admin/coupons" note="Mã áp dụng cho hoá đơn đầu tiên của instance, mỗi project dùng một mã một lần." action={can && <button className="primary" onClick={() => setE({ enabled: true, percent: 10 })}>Thêm mã</button>} cols={["Mã", "Giảm", "Engine", "Đã dùng", "Hết hạn", "Trạng thái", ""]}
+    row={(c) => [<b>{c.code}</b>, `${c.percent}%`, c.engine ? ENGINE[c.engine] : "Tất cả", c.max_uses ? `${c.used}/${c.max_uses}` : c.used, c.expires_at ? day(c.expires_at) : "Không", <On v={c.enabled} />, can && <button className="link" onClick={() => setE(c)}>Sửa</button>]} />
+    {e && <Dialog title={e.code ?? "Thêm mã"} busy={s.isPending} error={s.error} onClose={() => setE(null)} onSubmit={(f) => s.mutate(["PUT", `/admin/coupons/${encodeURIComponent(String(f.get("code")))}`, { percent: num(f, "p"), max_uses: f.get("m") ? num(f, "m") : null, engine: f.get("engine") || null, expires_at: f.get("x") ? new Date(`${f.get("x")}T23:59:59`).toISOString() : null, enabled: f.has("on") }])}>
+      <T name="code" label="Mã" v={e.code} ro={!!e.code} hint="Chữ, số và dấu -, từ 3 đến 32 ký tự." /><N name="p" label="Phần trăm giảm" v={e.percent} min={1} /><Field label="Số lần dùng tối đa" hint="Để trống là không giới hạn."><input name="m" type="number" min={1} defaultValue={e.max_uses ?? ""} /></Field>
+      <Field label="Engine"><select name="engine" defaultValue={e.engine ?? ""}><option value="">Tất cả</option>{Object.entries(ENGINE).map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select></Field>
+      <Field label="Ngày hết hạn"><input name="x" type="date" defaultValue={e.expires_at?.slice(0, 10) ?? ""} /></Field><C name="on" label="Đang dùng được" v={e.enabled} /></Dialog>}</>;
 }
 const Audit = () => <Page title="Nhật ký" path="/admin/audit" search cols={["Thời điểm", "Thao tác", "Người thực hiện", "Project", "Chi tiết"]} row={(l) => [when(l.at), <b>{ACTION[l.action] ?? l.action}</b>, l.actor === "system" ? "Hệ thống" : l.actor, l.project_name ?? "–", <small>{detail(l.detail)}</small>]} />;

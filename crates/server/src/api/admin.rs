@@ -32,6 +32,8 @@ pub fn router() -> Router<Shared> {
         .route("/invoices", get(invoices))
         .route("/invoices/{id}/pay", post(pay))
         .route("/billing/paid", post(billing_webhook))
+        .route("/coupons", get(coupons))
+        .route("/coupons/{code}", put(save_coupon))
         .route("/audit", get(audit_log))
 }
 
@@ -222,6 +224,19 @@ async fn billing_webhook(State(app): State<Shared>, h: HeaderMap, Json(b): Json<
     // So hàm băm để thời gian so sánh không lộ phần khớp của token.
     if crypto::hash(sent) != crypto::hash(want) { return Err(ApiError::Unauthorized); }
     paid(&app, b.invoice_id, &b.reference, "billing").await
+}
+
+async fn coupons(State(app): State<Shared>, _: Staff) -> Rows {
+    Ok(Json(sqlx::query_scalar("SELECT to_jsonb(c) FROM coupons c ORDER BY created_at DESC").fetch_all(&app.db).await?))
+}
+#[derive(Deserialize)]
+struct CouponBody { percent: i32, max_uses: Option<i32>, engine: Option<Engine>, expires_at: Option<chrono::DateTime<chrono::Utc>>, enabled: bool }
+async fn save_coupon(State(app): State<Shared>, StaffAdmin(a): StaffAdmin, Path(code): Path<String>, Json(b): Json<CouponBody>) -> Res {
+    let code = code.to_uppercase();
+    sqlx::query("INSERT INTO coupons (code, percent, max_uses, engine, expires_at, enabled) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (code) DO UPDATE SET percent = $2, max_uses = $3, engine = $4, expires_at = $5, enabled = $6")
+        .bind(&code).bind(b.percent).bind(b.max_uses).bind(b.engine.map(Engine::as_str)).bind(b.expires_at).bind(b.enabled).execute(&app.db).await?;
+    audit(&app.db, &a.actor(), "coupon.save", None, None, json!({"code": code, "percent": b.percent, "enabled": b.enabled})).await?;
+    ok()
 }
 
 async fn audit_log(State(app): State<Shared>, _: Staff) -> Rows {

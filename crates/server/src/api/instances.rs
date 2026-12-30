@@ -1,5 +1,5 @@
 use super::{A, audit, cidrs};
-use crate::{Shared, auth::{Auth, Role}, billing, crypto, engines::Cluster, error::*, models::*, monitor, ops, placement};
+use crate::{Shared, auth::{Auth, Role}, billing, crypto, engines::{Cluster, import::Source}, error::*, models::*, monitor, ops, placement};
 use axum::{Json, extract::{Path, Query, State}};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -11,7 +11,7 @@ fn ok() -> Res {
     Ok(Json(json!({"ok": true})))
 }
 
-async fn find(app: &A, a: &Auth, id: Uuid, need: Role) -> ApiResult<Instance> {
+pub(super) async fn find(app: &A, a: &Auth, id: Uuid, need: Role) -> ApiResult<Instance> {
     let i = placement::instance(&app.db, id).await?.filter(|i| i.state != state::DELETED).ok_or(ApiError::NotFound("instance"))?;
     a.project(app, i.project_id, need).await.map_err(|e| match e {
         ApiError::NotFound(_) => ApiError::NotFound("instance"),
@@ -19,7 +19,7 @@ async fn find(app: &A, a: &Auth, id: Uuid, need: Role) -> ApiResult<Instance> {
     })?;
     Ok(i)
 }
-fn must_run(i: &Instance) -> ApiResult<()> {
+pub(super) fn must_run(i: &Instance) -> ApiResult<()> {
     if i.state == state::RUNNING { Ok(()) } else { Err(ApiError::Conflict("Instance phải đang chạy".into())) }
 }
 
@@ -63,6 +63,7 @@ pub struct Create {
     #[serde(default = "yes")]
     backup_enabled: bool,
     restore_backup_id: Option<Uuid>,
+    coupon: Option<String>,
 }
 
 pub async fn create(State(app): State<Shared>, a: Auth, Path(pid): Path<Uuid>, Json(b): Json<Create>) -> Res {
@@ -116,13 +117,33 @@ pub async fn create(State(app): State<Shared>, a: Auth, Path(pid): Path<Uuid>, J
     }
     sqlx::query("INSERT INTO db_users (instance_id, name, secret, is_primary, access, databases) VALUES ($1,$2,$3,true,'admin',$4)")
         .bind(inst.id).bind(info.default_user).bind(app.vault.seal(&crypto::password())).bind(&databases).execute(&mut *tx).await?;
-    billing::invoice_new(&mut tx, &app, &inst).await?;
+    let percent = match b.coupon.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        Some(c) => billing::use_coupon(&mut tx, c, &inst).await?,
+        None => 0,
+    };
+    billing::invoice_new(&mut tx, &app, &inst, percent).await?;
     if !pay_first {
         ops::enqueue(&mut *tx, inst.id, "provision", json!({}), &a.actor()).await?;
     }
     audit(&mut *tx, &a.actor(), "instance.create", Some(pid), Some(inst.id), json!({"name": b.name, "engine": b.engine, "plan": plan.id, "nodes": b.node_count})).await?;
     tx.commit().await?;
     Ok(Json(json!({"id": inst.id, "state": inst.state})))
+}
+
+#[derive(Deserialize)]
+pub struct Quote { plan_id: String, node_count: i32, cycle_months: i32, coupon: Option<String> }
+pub async fn quote(State(app): State<Shared>, a: Auth, Path(pid): Path<Uuid>, Json(b): Json<Quote>) -> Res {
+    a.project(&app, pid, Role::Viewer).await?;
+    let plan = placement::plan(&app.db, &b.plan_id).await?.filter(|p| p.enabled).ok_or_else(|| bad("Gói không hợp lệ"))?;
+    if !plan.engine.info().node_counts.contains(&b.node_count) || !billing::CYCLES.contains(&b.cycle_months) {
+        return Err(bad("Số node hoặc chu kỳ không hợp lệ"));
+    }
+    let percent = match b.coupon.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        Some(c) => billing::check_coupon(&mut *app.db.acquire().await?, c, pid, plan.engine.as_str()).await?,
+        None => 0,
+    };
+    let t = billing::total(plan.price_vnd * i64::from(b.node_count) * i64::from(b.cycle_months), percent, app.cfg.vat_percent);
+    Ok(Json(json!({"list_vnd": t.subtotal + t.discount, "discount_percent": percent, "discount_vnd": t.discount, "subtotal_vnd": t.subtotal, "vat_vnd": t.vat, "total_vnd": t.subtotal + t.vat})))
 }
 
 pub async fn get(State(app): State<Shared>, a: Auth, Path(id): Path<Uuid>) -> Res {
@@ -210,7 +231,7 @@ pub async fn action(State(app): State<Shared>, a: Auth, Path((id, action)): Path
         }
         // Chạy lại thao tác thất bại gần nhất, từ bước đầu; mọi bước đều chạy lại được.
         "retry" if i.state == state::ERROR => {
-            let last: (String, Value) = sqlx::query_as("SELECT kind, payload FROM operations WHERE instance_id = $1 AND status = 'failed' AND kind NOT IN ('backup','rebuild') ORDER BY created_at DESC LIMIT 1")
+            let last: (String, Value) = sqlx::query_as("SELECT kind, payload FROM operations WHERE instance_id = $1 AND status = 'failed' AND kind NOT IN ('backup','rebuild','import') ORDER BY created_at DESC LIMIT 1")
                 .bind(id).fetch_optional(&app.db).await?.ok_or_else(wrong)?;
             let to = match last.0.as_str() { "provision" => state::PROVISIONING, "delete" => state::DELETING, _ => state::UPDATING };
             submit(&app, &a, &i, &last.0, last.1, to).await
@@ -232,6 +253,41 @@ pub async fn change_plan(State(app): State<Shared>, a: Auth, Path(id): Path<Uuid
     let op = ops::enqueue(&mut *tx, id, "apply", json!({}), &a.actor()).await?;
     ops::set_state(&mut *tx, id, state::UPDATING, None).await?;
     audit(&mut *tx, &a.actor(), "instance.plan", Some(i.project_id), Some(id), json!({"from": i.plan_id, "to": plan.id})).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"operation_id": op})))
+}
+
+#[derive(Deserialize)]
+pub struct VersionBody { version: String }
+pub async fn change_version(State(app): State<Shared>, a: Auth, Path(id): Path<Uuid>, Json(b): Json<VersionBody>) -> Res {
+    let i = find(&app, &a, id, Role::Operator).await?;
+    must_run(&i)?;
+    if !i.engine.info().upgrade_in_place {
+        return Err(bad("Engine này nâng phiên bản bằng cách nhân bản sang instance mới"));
+    }
+    let known: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM engine_versions WHERE engine = $1 AND version = $2 AND enabled)").bind(i.engine.as_str()).bind(&b.version).fetch_one(&app.db).await?;
+    let parts = |v: &str| v.split('.').map(|p| p.parse().unwrap_or(0)).collect::<Vec<u32>>();
+    if !known || parts(&b.version) <= parts(&i.version) {
+        return Err(bad("Chỉ nâng được lên phiên bản mới hơn đang được hỗ trợ"));
+    }
+    sqlx::query("UPDATE instances SET version = $2 WHERE id = $1").bind(id).bind(&b.version).execute(&app.db).await?;
+    submit(&app, &a, &i, "apply", json!({"version": b.version}), state::UPDATING).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportBody { host: String, port: Option<u16>, user: String, password: String, database: String, target: String, #[serde(default = "yes")] tls: bool }
+pub async fn import(State(app): State<Shared>, a: Auth, Path(id): Path<Uuid>, Json(b): Json<ImportBody>) -> Res {
+    if a.is_staff() { return Err(ApiError::Forbidden("Nhân viên không ghi vào dữ liệu của khách".into())); }
+    let (c, mut tx) = live(&app, &a, id).await?;
+    if !c.engine().info().databases { return Err(bad("Engine này chưa hỗ trợ chuyển dữ liệu")); }
+    if !c.databases.contains(&b.target) { return Err(ApiError::NotFound("database")); }
+    if [&b.host, &b.user, &b.database].iter().any(|s| s.is_empty() || s.len() > 253 || s.contains('\0')) || b.password.contains('\0') { return Err(bad("Thông tin máy chủ nguồn không hợp lệ")); }
+    let src = Source { port: b.port.unwrap_or(c.engine().info().port), host: b.host.trim().into(), user: b.user, password: b.password, database: b.database, target: b.target, tls: b.tls };
+    crate::alerts::resolve(&app, &src.host, src.port).await.map_err(|e| bad(format!("{e:#}")))?;
+    let sealed = app.vault.seal(&serde_json::to_string(&src).map_err(anyhow::Error::from)?);
+    let op = ops::enqueue(&mut *tx, id, "import", json!({"source": sealed, "target": src.target}), &a.actor()).await?;
+    audit(&mut *tx, &a.actor(), "instance.import", Some(c.inst.project_id), Some(id), json!({"host": src.host, "database": src.database, "target": src.target})).await?;
     tx.commit().await?;
     Ok(Json(json!({"operation_id": op})))
 }

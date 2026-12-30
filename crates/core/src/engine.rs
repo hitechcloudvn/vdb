@@ -40,6 +40,8 @@ pub struct EngineInfo {
     pub databases: bool,
     pub users: bool,
     pub topics: bool,
+    /// Bản mới đọc được thẳng thư mục dữ liệu của bản cũ.
+    pub upgrade_in_place: bool,
     pub backups: bool,
     /// Các mức quyền gán được cho user; mức đầu là toàn quyền trên dữ liệu.
     pub access: &'static [&'static str],
@@ -130,6 +132,7 @@ impl Engine {
             databases: sql,
             users: family != Family::Memcached,
             topics: family == Family::Streaming,
+            upgrade_in_place: !matches!(family, Family::Postgres | Family::Mysql),
             backups: sql || kv,
             access: match family {
                 Family::Memcached => &["admin"],

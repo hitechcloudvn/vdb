@@ -1,4 +1,6 @@
 //! Mỗi họ engine biết cách dựng container, khởi tạo, sao chép, quản lý user và sao lưu.
+pub mod import;
+mod insights;
 mod keyvalue;
 mod kafka;
 mod memcached;
@@ -304,6 +306,13 @@ impl Cluster {
             Family::Search | Family::Streaming => 1000,
             _ => 999,
         }
+    }
+
+    pub async fn insights(&self) -> Result<serde_json::Value> { insights::read(self).await }
+    pub async fn advice(&self) -> Result<Vec<(bool, String, &'static str)>> { insights::advice(self).await }
+    pub async fn kill_session(&self, id: u64) -> Result<bool> { insights::kill(self, id).await }
+    async fn sh_sql_raw(&self, m: &Member, sql: &str) -> Result<String> {
+        self.sh(m, &format!(r#"printf '%s' "$VDB_SQL" | {} -N --raw"#, mysql::cli(self)), &[("VDB_SQL", sql)]).await
     }
 
     pub async fn topics(&self) -> Result<Vec<Topic>> { kafka::topics(self).await }

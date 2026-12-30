@@ -57,7 +57,7 @@ pub fn spec(c: &Cluster, m: &Member, restoring: bool) -> Result<ContainerSpec> {
     Ok(s)
 }
 
-async fn cmd(c: &Cluster, m: &Member, args: &str) -> Result<String> {
+pub(super) async fn cmd(c: &Cluster, m: &Member, args: &str) -> Result<String> {
     c.sh(m, &format!("{} {args}", cli(c)), &[]).await
 }
 

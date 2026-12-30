@@ -5,7 +5,7 @@ chính thức với TLS xác minh chứng thư, rồi xoá. Cần server chạy 
     python3 tests/e2e.py                 # tất cả
     python3 tests/e2e.py postgresql kafka
 """
-import http.cookiejar, json, os, subprocess, sys, tempfile, threading, time, traceback, urllib.error, urllib.request
+import hashlib, hmac, http.cookiejar, http.server, json, os, subprocess, sys, tempfile, threading, time, traceback, urllib.error, urllib.request
 
 BASE = os.environ.get("VDB_URL", "http://localhost:8080")
 NODE_IP = os.environ.get("VDB_NODE_IP", "172.17.0.1")
@@ -257,6 +257,10 @@ def t_kafka(api, pid):
     assert "xin-chao" in c("doc", ro, read)
     out = c("doc", ro, f"echo x | ./kafka-console-producer.sh --bootstrap-server {boot} --topic don.hang --producer.config /tmp/c 2>&1", None)
     assert "authoriz" in out.lower(), out
+    c("vdbadmin", pw, f"./kafka-console-consumer.sh --bootstrap-server {boot} --topic don.hang --group ke-toan --from-beginning --max-messages 1 --timeout-ms 30000 --consumer.config /tmp/c")
+    c("vdbadmin", pw, f"echo tiep | ./kafka-console-producer.sh --bootstrap-server {boot} --topic don.hang --producer.config /tmp/c")
+    g = next(g for g in api("GET", f"/instances/{i.id}/insights")["groups"] if g["group"] == "ke-toan")
+    assert g["topic"] == "don.hang" and g["lag"] == 1, g
     api("DELETE", f"/instances/{i.id}/topics/don.hang")
     left = [t["name"] for t in api("GET", f"/instances/{i.id}/topics")]
     assert "donxhang" in left and "don.hang" not in left, left
@@ -320,6 +324,208 @@ def t_suco(api, pid):
     one("postgresql", lambda p, w, v: pg(p, w, make % v), lambda p, w: pg(p, w, "SELECT v FROM s"))
     one("mysql", lambda p, w, v: my(p, w, make % v), lambda p, w: my(p, w, "SELECT v FROM s"))
     one("valkey", lambda p, w, v: kv(p, w, f"RPUSH s {v}"), lambda p, w: kv(p, w, "LRANGE s 0 -1"))
+
+
+def console(i, q, expect=200, **kw):
+    return i.api("POST", f"/instances/{i.id}/query", {"query": q, **kw}, expect=expect)
+
+
+def sessions(i, image, start, stop_word, **env):
+    """Mở một phiên treo từ ngoài, tìm thấy nó trong danh sách rồi ngắt."""
+    name = f"vdb-e2e-{time.time_ns()}"
+    e = [x for k, v in env.items() for x in ("-e", f"{k}={v}")]
+    p = subprocess.Popen(["docker", "run", "--rm", "--name", name, "--network", "host", "-v", f"{TMP}:/ca:ro", "--entrypoint", "sh", *e, image, "-c", start], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        for _ in range(20):
+            time.sleep(1)
+            s = [s for s in i.api("GET", f"/instances/{i.id}/insights")["sessions"] if stop_word in (s["query"] or "").lower()]
+            if s: break
+        assert s, "không thấy phiên"
+        i.api("DELETE", f"/instances/{i.id}/sessions/{s[0]['id']}")
+        p.wait(20)
+        assert not [x for x in i.api("GET", f"/instances/{i.id}/insights")["sessions"] if x["id"] == s[0]["id"]]
+        i.api("DELETE", f"/instances/{i.id}/sessions/{s[0]['id']}", expect=404)
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+
+
+def t_banglenh(api, pid):
+    """Bảng lệnh, phiên, truy vấn chậm, tải bản sao lưu."""
+    staff = Api("staff", "admin@example.com")
+    pg = Inst(api, pid, "postgresql")
+    r = console(pg, "CREATE TABLE b (id int, ten text, x jsonb); INSERT INTO b VALUES (1, 'Đà Nẵng', '{\"a\":1}'), (2, NULL, NULL); SELECT * FROM b ORDER BY id")["results"]
+    assert [x["affected"] for x in r[:2]] == [0, 2] and r[2]["columns"] == ["id", "ten", "x"] and r[2]["rows"] == [["1", "Đà Nẵng", '{"a": 1}'], ["2", None, None]], r
+    big = console(pg, "SELECT generate_series(1, 5000)")["results"][0]
+    assert len(big["rows"]) == 500 and big["truncated"]
+    console(pg, "SELEC 1", expect=400)
+    console(pg, "COPY b TO PROGRAM 'id'", expect=400)
+    console(pg, "SELECT 1", expect=404, user="postgres")
+    console(pg, "SELECT 1", expect=404, database="postgres")
+    api("POST", f"/instances/{pg.id}/users", {"name": "xem", "access": "readonly", "databases": ["defaultdb"]})
+    console(pg, "DELETE FROM b", expect=400, user="xem")
+    t = time.time()
+    console(pg, "SELECT pg_sleep(60)", expect=400)
+    assert time.time() - t < 40
+    staff("POST", f"/instances/{pg.id}/query", {"query": "SELECT 1"}, expect=403)
+    staff("GET", f"/instances/{pg.id}/insights", expect=403)
+    sessions(pg, "postgres:17-alpine", f'psql "host=localhost port={pg.port()} user=vdbadmin dbname=defaultdb sslmode=verify-full sslrootcert=/ca/ca.pem" -c "SELECT pg_sleep(300)"', "pg_sleep(300)", PGPASSWORD=pg.pw("vdbadmin"))
+    assert any("generate_series" in q["query"] for q in api("GET", f"/instances/{pg.id}/insights")["queries"])
+    b = api("POST", f"/instances/{pg.id}/backups", {})["id"]
+    pg.wait()
+    f = next(x for x in api("GET", f"/projects/{pid}/backups") if x["id"] == b)["objects"]
+    url = f"{BASE}/api/v1/backups/{b}/files/"
+    got = [api.op.open(urllib.request.Request(url + o, headers={"X-VDB-Realm": "client"})).read() for o in f]
+    assert any(g.startswith(b"PGDMP") for g in got), f
+    api("GET", f"/backups/{b}/files/khong-co", expect=404)
+    staff("GET", f"/backups/{b}/files/{f[0]}", expect=403)
+    pg.delete()
+
+    my = Inst(api, pid, "mysql")
+    r = console(my, "CREATE TABLE b (id int, ten varchar(20), h varbinary(4), d datetime); INSERT INTO b VALUES (1, 'Huế', x'00ff', '2026-01-02 03:04:05'), (2, NULL, NULL, NULL); SELECT * FROM b ORDER BY id")["results"]
+    assert r[-1]["rows"] == [["1", "Huế", "0x00ff", "2026-01-02 03:04:05"], ["2", None, None, None]], r
+    console(my, "SELECT LOAD_FILE('/vdb/client.cnf')")
+    assert console(my, "SELECT LOAD_FILE('/vdb/client.cnf')")["results"][0]["rows"] == [[None]]
+    sessions(my, "mysql:8.4", f'mysql -h localhost --protocol=TCP -P {my.port()} -u vdbadmin --ssl-mode=VERIFY_IDENTITY --ssl-ca=/ca/ca.pem -e "SELECT SLEEP(300)"', "sleep(300)", MYSQL_PWD=my.pw("vdbadmin"))
+    assert api("GET", f"/instances/{my.id}/insights")["queries"]
+    my.delete()
+
+    rd = Inst(api, pid, "redis")
+    assert console(rd, "SET k 'xin chào'")["value"] == "OK" and console(rd, "GET k")["value"] == "xin chào"
+    assert console(rd, "GET khong")["value"] is None
+    console(rd, "CONFIG GET *", expect=400)
+    console(rd, "SET k 'x", expect=400)
+    sessions(rd, "redis:7.2-alpine", f"redis-cli -h localhost -p {rd.port()} --tls --cacert /ca/ca.pem BLPOP cho 300", "blpop", REDISCLI_AUTH=rd.pw("default"))
+    rd.delete()
+
+
+def source(image, port, env, ready):
+    """Máy chủ nguồn đứng ngoài hệ thống."""
+    n = f"vdb-e2e-src-{port}"
+    subprocess.run(["docker", "rm", "-f", n], capture_output=True)
+    subprocess.run(["docker", "run", "-d", "--name", n, "-p", f"{NODE_IP}:{port}:{ready[0]}", *[x for k, v in env.items() for x in ("-e", f"{k}={v}")], image], check=True, capture_output=True)
+    ex = lambda c, i=None: subprocess.run(["docker", "exec", "-i", n, *c], input=i, capture_output=True, text=True)
+    for _ in range(90):
+        if ex(ready[1]).returncode == 0: return n, ex
+        time.sleep(1)
+    raise AssertionError(f"{n} không lên")
+
+
+def t_chuyen(api, pid):
+    """Chuyển dữ liệu từ máy chủ ngoài, nâng phiên bản, gợi ý tối ưu."""
+    def imp(i, port, ok=True, **kw):
+        api("POST", f"/instances/{i.id}/import", {"host": NODE_IP, "port": port, "database": "cu", "target": "defaultdb", "tls": False, **kw})
+        end = time.time() + 90
+        while (op := api("GET", f"/instances/{i.id}/operations")[0])["status"] in ("queued", "running"):
+            assert time.time() < end; time.sleep(1)
+        assert op["kind"] == "import" and (op["status"] == "succeeded") == ok, op
+        assert i.info()["instance"]["state"] == "running"
+    def pg():
+        n, ex = source("postgres:16-alpine", 45432, {"POSTGRES_PASSWORD": "bi-mat 'x", "POSTGRES_DB": "cu"}, (5432, ["psql", "-h", "127.0.0.1", "-U", "postgres", "-d", "cu", "-c", "select 1"]))
+        try:
+            r = ex(["psql", "-U", "postgres", "-d", "cu", "-v", "ON_ERROR_STOP=1"], "CREATE ROLE la; CREATE TABLE kh (id serial primary key, ten text); ALTER TABLE kh OWNER TO la; INSERT INTO kh(ten) SELECT 'Khách ' || g FROM generate_series(1, 20000) g; CREATE VIEW v AS SELECT count(*) n FROM kh; CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 7'; CREATE EXTENSION pgcrypto;")
+            assert r.returncode == 0, r.stderr
+            i = Inst(api, pid, "postgresql", version="16")
+            imp(i, 45432, ok=False, user="postgres", password="sai")
+            for _ in range(2):  # chạy lại vẫn ra đúng
+                imp(i, 45432, user="postgres", password="bi-mat 'x")
+            assert console(i, "SELECT n, f() FROM v")["results"][0]["rows"] == [["20000", "7"]]
+            console(i, "INSERT INTO kh(ten) VALUES ('mới')")
+            titles = [a["title"] for a in api("GET", f"/instances/{i.id}/advice")]
+            assert "Chỉ có một node" in titles, titles
+            api("PUT", f"/instances/{i.id}/version", {"version": "17"}, expect=400)
+            b = api("POST", f"/instances/{i.id}/backups", {})["id"]
+            i.wait()
+            j = Inst(api, pid, "postgresql", version="17", restore_backup_id=b)
+            r = console(j, "SELECT n, current_setting('server_version_num')::int / 10000 FROM v")["results"][0]["rows"]
+            assert r == [["20001", "17"]], r
+            j.delete(); i.delete()
+        finally:
+            subprocess.run(["docker", "rm", "-f", n], capture_output=True)
+    def my(engine, port, image):
+        cli = ["mysql" if engine == "mysql" else "mariadb", "-h127.0.0.1", "-uroot", "-pmat khau", "cu"]
+        n, ex = source(image, port, {"MYSQL_ROOT_PASSWORD": "mat khau", "MYSQL_DATABASE": "cu"}, (3306, [*cli, "-e", "select 1"]))
+        try:
+            r = ex([*cli, "--default-character-set=utf8mb4"], "CREATE TABLE kh (id int primary key auto_increment, ten varchar(50)) CHARSET utf8mb4; INSERT INTO kh(ten) VALUES ('Đỗ DEFINER=`a`@`b` x'), ('b'); CREATE USER la@'%'; CREATE DEFINER=la@'%' VIEW v AS SELECT count(*) n FROM kh; CREATE DEFINER=la@'%' TRIGGER t BEFORE INSERT ON kh FOR EACH ROW SET NEW.ten = UPPER(NEW.ten); CREATE DEFINER=la@'%' PROCEDURE p() SELECT 7;")
+            assert r.returncode == 0, r.stderr
+            i = Inst(api, pid, engine)
+            for _ in range(2):
+                imp(i, port, user="root", password="mat khau")
+            assert console(i, "SELECT ten FROM kh ORDER BY id LIMIT 1")["results"][0]["rows"] == [["Đỗ DEFINER=`a`@`b` x"]]
+            console(i, "INSERT INTO kh(ten) VALUES ('hoa')")
+            assert console(i, "SELECT ten FROM kh WHERE id = 3")["results"][0]["rows"] == [["HOA"]]
+            i.delete()
+        finally:
+            subprocess.run(["docker", "rm", "-f", n], capture_output=True)
+    def up():
+        i = Inst(api, pid, "valkey", version="8.1", node_count=2)
+        console(i, "SET a 1")
+        api("PUT", f"/instances/{i.id}/version", {"version": "9.0"})
+        i.wait()
+        assert console(i, "GET a")["value"] == "1" and "valkey_version:9." in console(i, "INFO server")["value"]
+        api("PUT", f"/instances/{i.id}/version", {"version": "8.1"}, expect=400)
+        i.delete()
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor() as ex:
+        for f in [ex.submit(pg), ex.submit(my, "mysql", 45433, "mysql:8.4"), ex.submit(my, "mariadb", 45434, "mariadb:11.4"), ex.submit(up)]: f.result()
+
+
+def t_canhbao(api, pid):
+    """Cảnh báo qua webhook, Prometheus, mã giảm giá, OpenAPI. Cần VDB_ALLOW_PRIVATE_TARGETS=true."""
+    got = []
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            got.append((self.headers["X-VDB-Signature"], self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(204); self.end_headers()
+        def log_message(self, *a): pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    al = f"/projects/{pid}/alerts"
+    ch = api("POST", al + "/channels", {"kind": "webhook", "name": "thu", "url": f"http://127.0.0.1:{srv.server_port}/x"})
+    api("POST", al + "/channels", {"kind": "telegram", "name": "sai", "token": "a/../b:1", "chat_id": "1"}, expect=400)
+    api("POST", f"{al}/channels/{ch['id']}/test", {})
+    sig, raw = got.pop()
+    assert sig == "sha256=" + hmac.new(ch["secret"].encode(), raw, hashlib.sha256).hexdigest()
+    assert ch["secret"] not in json.dumps(api("GET", al))
+
+    admin = Api("staff", "admin@example.com")
+    code = f"THU{time.time_ns() % 10**8}"
+    admin("PUT", f"/admin/coupons/{code}", {"percent": 20, "max_uses": 1, "engine": "valkey", "enabled": True})
+    api("PUT", f"/admin/coupons/{code}", {"percent": 99, "enabled": True}, expect=403)
+    quote = {"plan_id": "valkey-starter", "node_count": 1, "cycle_months": 3}
+    q0, q = api("POST", f"/projects/{pid}/quote", quote), api("POST", f"/projects/{pid}/quote", {**quote, "coupon": code.lower()})
+    assert q["discount_vnd"] == q0["subtotal_vnd"] // 5 and q["subtotal_vnd"] == q0["subtotal_vnd"] - q["discount_vnd"], (q0, q)
+    api("POST", f"/projects/{pid}/quote", {**quote, "plan_id": "redis-starter", "coupon": code}, expect=400)
+    i = Inst(api, pid, "valkey", cycle_months=3, coupon=code)
+    inv = next(v for v in api("GET", f"/projects/{pid}/invoices") if v["instance_id"] == i.id)
+    assert (inv["total_vnd"], inv["discount_vnd"]) == (q["total_vnd"], q["discount_vnd"]), inv
+    api("POST", f"/projects/{pid}/quote", {**quote, "coupon": code}, expect=400)
+
+    rule = api("POST", al + "/rules", {"metric": "memory", "threshold": 0, "for_minutes": 1, "instance_id": i.id})["id"]
+    api("POST", al + "/rules", {"metric": "bay-ba"}, expect=400)
+    end = time.time() + 260
+    while not got:
+        assert time.time() < end, api("GET", al)
+        time.sleep(2)
+    m = json.loads(got[0][1])
+    assert m["event"] == "alert.opened" and m["instance_id"] == i.id and "RAM" in m["text"], m
+    text = api.op.open(urllib.request.Request(f"{BASE}/api/v1/projects/{pid}/metrics", headers={"X-VDB-Realm": "client"})).read().decode()
+    assert f'vdb_up{{instance_name="{i.info()["instance"]["name"]}",engine="valkey",node="0",role="primary"}} 1' in text, text
+    assert "vdb_memory_bytes{" in text
+    api("DELETE", f"{al}/rules/{rule}")
+    api("DELETE", f"{al}/channels/{ch['id']}")
+    i.delete()
+
+    # Mọi đường dẫn trong đặc tả phải có thật: router trả 404 không có JSON hoặc 405 khi sai.
+    spec, nil = api("GET", "/openapi.json"), "00000000-0000-0000-0000-000000000000"
+    for path, ms in spec["paths"].items():
+        url = path.replace("{pid}", nil).replace("{id}", nil).replace("{sid}", "1").replace("{action}", "restart").replace("{name}", "x").replace("{file}", "x")
+        for m in ms:
+            req = urllib.request.Request(BASE + "/api/v1" + url, method=m.upper(), data=b"{}" if m in ("post", "put", "patch") else None, headers={"Content-Type": "application/json", "X-VDB-Realm": "client"})
+            try:
+                with api.op.open(req) as r: assert r.status == 200
+            except urllib.error.HTTPError as e:
+                body = e.read()
+                assert e.code != 405 and b'"error"' in body or e.code == 422, f"{m} {path}: {e.code} {body[:100]}"
 
 
 def t_thanhtoan(api, pid):

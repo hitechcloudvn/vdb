@@ -74,7 +74,7 @@ pub fn spec(c: &Cluster, m: &Member) -> Result<ContainerSpec> {
     Ok(s)
 }
 
-async fn api(c: &Cluster, m: &Member, method: &str, path: &str, body: &str) -> Result<String> {
+pub(super) async fn api(c: &Cluster, m: &Member, method: &str, path: &str, body: &str) -> Result<String> {
     c.sh(m, &format!(
         "curl -sS --fail-with-body -m 25 --cacert {CONF}/ca.crt --cert {CONF}/admin.crt --key {CONF}/admin.key -X {method} \
          -H 'Content-Type: application/json' ${{VDB_BODY:+-d \"$VDB_BODY\"}} 'https://127.0.0.1:9200/{path}' || {{ r=$?; exit $r; }}"), &[("VDB_BODY", body)]).await

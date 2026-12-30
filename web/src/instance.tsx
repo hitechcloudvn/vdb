@@ -1,6 +1,7 @@
 import { type ReactNode, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { isAdmin, isNative, type Obj, session, useGet, useSend } from "./api";
+import { Advice, Console, Import, Insights } from "./features";
 import { openExternal } from "./native";
 import { LineChart } from "./chart";
 import { ACCESS, Badge, bytes, Code, Copy, day, Dialog, ENGINE, EngineMark, Err, Field, Head, Health, Load, OPS, Panel, ram, Table, vnd, when } from "./ui";
@@ -20,8 +21,12 @@ export function InstancePage() {
   const tabs: [string, string, ReactNode][] = [
     ["", "Kết nối", <Connect d={d} id={id} />],
     ["so-lieu", "Số liệu", <Metrics id={id} />],
+    ["goi-y", "Gợi ý", <Advice id={id} />],
     ...(e.users ? [["user", e.databases ? "User và database" : "User", <Users d={d} id={id} />] as [string, string, ReactNode]] : []),
     ...(e.topics ? [["topic", "Topic", <Topics d={d} id={id} />] as [string, string, ReactNode]] : []),
+    ...(["postgres", "mysql", "keyvalue"].includes(e.family) && d.can_write && !isAdmin ? [["bang-lenh", "Bảng lệnh", <Console d={d} id={id} />] as [string, string, ReactNode]] : []),
+    ...(e.family !== "memcached" && d.can_write && !isAdmin ? [["theo-doi", e.topics ? "Consumer" : e.family === "search" ? "Index" : "Phiên và truy vấn", <Insights d={d} id={id} />] as [string, string, ReactNode]] : []),
+    ...(e.databases && d.can_write && !isAdmin ? [["chuyen-du-lieu", "Chuyển dữ liệu", <Import d={d} id={id} />] as [string, string, ReactNode]] : []),
     ...(e.backups ? [["sao-luu", "Sao lưu", <Backups d={d} id={id} />] as [string, string, ReactNode]] : []),
     ["cau-hinh", "Cấu hình", <Params key={JSON.stringify(i.params)} d={d} id={id} />],
     ["node", "Node và gói", <Nodes d={d} id={id} />],
@@ -38,7 +43,7 @@ export function InstancePage() {
     {i.state === "suspended" && <div className="note"><span>{i.state_reason || "Tạm ngưng do quá hạn thanh toán"}. Dữ liệu vẫn được giữ.</span>{!isAdmin && <Link className="button" to="/hoa-don">Xem hoá đơn</Link>}</div>}
     {i.state === "error" && <div className="note"><span className="bad">{i.state_reason || op?.error || "Thao tác gặp lỗi"}</span>{d.can_write && <Act id={id} action="retry" label="Thử lại" />}</div>}
     <div className="tabs" role="tablist">{tabs.map(([k, l]) => <button key={k} role="tab" aria-selected={k === tab[0]} onClick={() => setSp(k ? { tab: k } : {}, { replace: true })}>{l}</button>)}</div>
-    {!running && ["user", "topic", "sao-luu", "cau-hinh"].includes(tab[0]) && <p className="note">Các thay đổi mở lại khi instance đang chạy.</p>}
+    {!running && ["user", "topic", "sao-luu", "cau-hinh", "bang-lenh", "theo-doi", "chuyen-du-lieu"].includes(tab[0]) && <p className="note">Các thay đổi mở lại khi instance đang chạy.</p>}
     {tab[2]}
   </>;
 }
@@ -172,19 +177,19 @@ export function BackupTable({ pid, instance, can }: { pid: string; instance?: st
   const rows = (q.data ?? []).filter((b) => !instance || b.instance_id === instance);
   return <Load q={q}><Table empty="Chưa có bản sao lưu nào" cols={["Tạo lúc", ...(instance ? [] : ["Instance"]), "Kiểu", "Dung lượng", "Giữ tới", "Trạng thái", ""]} rows={rows.map((b) => [when(b.created_at),
     ...(instance ? [] : [<span className="who"><EngineMark e={b.engine} /><span>{b.instance_name}{b.instance_deleted && <small>Đã xoá</small>}</span></span>]), b.kind === "manual" ? "Thủ công" : "Tự động", b.state === "completed" ? bytes(b.size_bytes) : "–", day(b.expires_at), BSTATE(b),
-    can && b.state !== "running" && <span className="row">{b.state === "completed" && !isAdmin && <Link to={`/tao?backup=${b.id}`}>Khôi phục</Link>}<button className="link del" onClick={() => setDrop(b)}>Xoá</button></span>])} />
+    can && b.state !== "running" && <span className="row">{b.state === "completed" && !isAdmin && <Link to={`/tao?backup=${b.id}`}>Khôi phục</Link>}{b.state === "completed" && !isAdmin && !isNative && b.objects.map((o: string) => <a key={o} href={`/api/v1/backups/${b.id}/files/${o}`} download title={o}>{b.objects.length > 1 ? o : "Tải về"}</a>)}<button className="link del" onClick={() => setDrop(b)}>Xoá</button></span>])} />
     {drop && <Dialog danger title="Xoá bản sao lưu?" submit="Xoá" busy={s.isPending} error={s.error} onClose={() => setDrop(null)} onSubmit={() => s.mutate(["DELETE", `/backups/${drop.id}`])}><p>Bản sao lưu của {drop.instance_name} lúc {when(drop.created_at)} sẽ mất vĩnh viễn.</p></Dialog>}</Load>;
 }
 function Backups({ d, id }: P) {
   const { instance: i } = d;
   const [edit, setEdit] = useState(false);
   const s = useSend(() => setEdit(false));
-  const now = useSend();
+  const now = useSend(), nav = useNavigate();
   // Máy chủ lưu theo giờ UTC, giao diện hiện giờ Việt Nam.
   const vn = (i.backup_hour + 7) % 24;
   return <><Panel title="Lịch sao lưu" action={d.can_write && <button onClick={() => setEdit(true)}>Sửa lịch</button>}>
     <p>{i.backup_enabled ? `Sao lưu hằng ngày lúc ${vn} giờ (giờ Việt Nam), giữ ${i.backup_retention_days} ngày.` : "Sao lưu tự động đang tắt."}</p></Panel>
-    <Panel title="Bản sao lưu" action={d.can_write && i.state === "running" && <button disabled={now.isPending} onClick={() => now.mutate(["POST", `/instances/${id}/backups`, {}])}>Sao lưu ngay</button>}>
+    <Panel title="Bản sao lưu" action={d.can_write && i.state === "running" && <div className="row">{!isAdmin && <button disabled={now.isPending} onClick={() => now.mutate(["POST", `/instances/${id}/backups`, {}], { onSuccess: (r) => nav(`/tao?backup=${r.id}`) })}>Nhân bản instance</button>}<button disabled={now.isPending} onClick={() => now.mutate(["POST", `/instances/${id}/backups`, {}])}>Sao lưu ngay</button></div>}>
       <Err e={now.error} /><BackupTable pid={i.project_id} instance={id} can={d.can_write} /></Panel>
     {edit && <Dialog title="Lịch sao lưu" busy={s.isPending} error={s.error} onClose={() => setEdit(false)} onSubmit={(f) => s.mutate(["PATCH", `/instances/${id}`, { backup_enabled: f.has("on"), backup_hour: (Number(f.get("h")) + 17) % 24, backup_retention_days: Number(f.get("r")) }])}>
       <label className="check"><input type="checkbox" name="on" defaultChecked={i.backup_enabled} />Sao lưu tự động hằng ngày</label>
@@ -212,16 +217,18 @@ function Params({ d, id }: P) {
 function Nodes({ d, id }: P) {
   const { instance: i, plan, engine: e } = d;
   const cat = useGet("/catalog");
-  const [dlg, setDlg] = useState<null | "plan" | "scale" | Obj>(null);
+  const [dlg, setDlg] = useState<null | "plan" | "scale" | "version" | Obj>(null);
   const [plan2, setPlan2] = useState(""), [n, setN] = useState(i.node_count);
   const s = useSend(() => setDlg(null));
   const can = d.can_write && i.state === "running";
   const plans = (cat.data?.plans ?? []).filter((p: Obj) => p.engine === i.engine && p.id !== i.plan_id);
+  const num = (v: string) => v.split(".").reduce((a, x) => a * 1000 + Number(x), 0) * 1000 ** (3 - v.split(".").length);
+  const newer = (cat.data?.engines.find((x: Obj) => x.id === i.engine)?.versions ?? []).filter((v: Obj) => num(v.version) > num(i.version));
   const unit = i.price_vnd / i.node_count;
   const chosen = plans.find((p: Obj) => p.id === plan2);
   const change = (next: number) => <p>Giá mới <b>{vnd(next)}/tháng</b> chưa VAT, hiện tại {vnd(i.price_vnd)}. {next > i.price_vnd ? "Phần chênh tới cuối kỳ được lập hoá đơn ngay." : "Mức mới áp dụng từ kỳ sau."}</p>;
   const ROLE: Record<string, string> = { primary: "Chính", replica: "Replica", node: "Thành viên" };
-  return <><Panel title="Gói" action={can && <button onClick={() => { setPlan2(plans[0]?.id ?? ""); setDlg("plan"); }}>Đổi gói</button>}>
+  return <><Panel title="Gói" action={can && <div className="row">{newer.length > 0 && <button onClick={() => setDlg("version")}>Nâng phiên bản</button>}<button onClick={() => { setPlan2(plans[0]?.id ?? ""); setDlg("plan"); }}>Đổi gói</button></div>}>
     <dl><dt>Gói</dt><dd>{plan?.name} · {plan?.vcpu} vCPU · {ram(plan?.ram_mb ?? 0)} RAM{plan?.storage_gb > 0 && ` · ${plan.storage_gb} GB đĩa`} mỗi node</dd><dt>Giá</dt><dd>{vnd(i.price_vnd)}/tháng chưa VAT, thanh toán {i.cycle_months} tháng một lần</dd><dt>Kỳ hiện tại</dt><dd>{i.period_end ? `Tới ${day(i.period_end)}` : "Chưa bắt đầu"}</dd><dt>Phiên bản</dt><dd>{ENGINE[i.engine]} {i.version}</dd><dt>Vùng</dt><dd>{i.region_id}</dd></dl></Panel>
     <Panel title="Node" action={can && e.replication && <button onClick={() => { setN(i.node_count); setDlg("scale"); }}>Đổi số node</button>}>
       <Table cols={["Node", "Vai trò", ...(isAdmin ? ["Máy chủ"] : []), "Sức khoẻ", "Độ trễ sao chép", ""]} rows={d.members.map((m: Obj) => [`Node ${m.ordinal}`, ROLE[m.role] ?? m.role, ...(isAdmin ? [`${m.node_name} (${m.node_address})`] : []),
@@ -230,6 +237,10 @@ function Nodes({ d, id }: P) {
     {dlg === "plan" && <Dialog title="Đổi gói" submit="Đổi gói" busy={s.isPending} error={s.error} onClose={() => setDlg(null)} onSubmit={() => s.mutate(["PUT", `/instances/${id}/plan`, { plan_id: plan2 }])}>
       <Field label="Gói mới"><select value={plan2} onChange={(x) => setPlan2(x.target.value)}>{plans.map((p: Obj) => <option key={p.id} value={p.id}>{p.name}: {p.vcpu} vCPU, {ram(p.ram_mb)}, {vnd(p.price_vnd)}</option>)}</select></Field>
       {chosen && change(chosen.price_vnd * i.node_count)}<p>Từng node khởi động lại với tài nguyên mới.</p></Dialog>}
+    {dlg === "version" && (e.upgrade_in_place
+      ? <Dialog title="Nâng phiên bản" submit="Nâng" busy={s.isPending} error={s.error} onClose={() => setDlg(null)} onSubmit={(f) => s.mutate(["PUT", `/instances/${id}/version`, { version: f.get("v") }])}>
+        <Field label="Phiên bản mới"><select name="v">{newer.map((v: Obj) => <option key={v.version}>{v.version}</option>)}</select></Field><p>Từng node khởi động lại với phiên bản mới. Không hạ lại được phiên bản cũ{e.backups && ", nên hãy sao lưu trước"}.</p></Dialog>
+      : <Dialog title="Nâng phiên bản" onClose={() => setDlg(null)}><p>{ENGINE[i.engine]} được nâng bằng một instance mới để bản cũ vẫn chạy trong lúc bạn kiểm tra: vào tab <b>Sao lưu</b>, bấm <b>Nhân bản instance</b>, rồi chọn phiên bản mới.</p></Dialog>)}
     {dlg === "scale" && <Dialog title="Đổi số node" submit="Đổi số node" busy={s.isPending} error={s.error} onClose={() => setDlg(null)} onSubmit={() => s.mutate(["PUT", `/instances/${id}/nodes`, { node_count: n }])}>
       <Field label="Số node" hint="Gồm một node chính, còn lại là replica chỉ đọc."><select value={n} onChange={(x) => setN(+x.target.value)}>{e.node_counts.map((c: number) => <option key={c}>{c}</option>)}</select></Field>{n !== i.node_count && change(unit * n)}
       {n === 1 && <p className="warn">Một node thì không có replica để tự chuyển khi gặp sự cố.</p>}</Dialog>}
