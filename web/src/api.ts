@@ -24,7 +24,7 @@ export async function api<T = any>(method: string, path: string, body?: unknown)
   else if (session.token) headers.Authorization = `Bearer ${session.token}`;
   let r: Response;
   try {
-    r = await fetch(`${session.server}/api/v1${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    r = await fetch(`${session.server}/api/v1${path}`, { signal: AbortSignal.timeout(path === "/me" || path.startsWith("/auth/") ? 10_000 : 120_000), method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   } catch {
     throw new ApiError(0, "Không kết nối được máy chủ, kiểm tra mạng rồi thử lại");
   }
