@@ -51,3 +51,6 @@ export function listenLogin(done: () => void, failed: (m: string) => void) {
     } catch (e) { failed((e as Error).message); }
   });
 }
+
+/** Trong ứng dụng, liên kết ra ngoài phải mở bằng trình duyệt hệ thống. */
+export const openExternal = (url: string) => void shell()?.openUrl(url);

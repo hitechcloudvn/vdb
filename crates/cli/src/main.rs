@@ -58,6 +58,9 @@ enum Cmd {
         /// Khôi phục từ bản sao lưu
         #[arg(long)]
         from_backup: Option<String>,
+        /// Mã giảm giá
+        #[arg(long)]
+        coupon: Option<String>,
         #[arg(long)]
         no_wait: bool,
     },
@@ -118,6 +121,41 @@ enum Cmd {
     Topic(TopicCmd),
     #[command(subcommand)]
     Backup(BackupCmd),
+    /// Chạy SQL hoặc một lệnh Redis qua API, không cần client; đọc từ stdin khi bỏ trống câu lệnh
+    Query {
+        instance: String,
+        query: Option<String>,
+        #[arg(long)]
+        user: Option<String>,
+        #[arg(long)]
+        db: Option<String>,
+    },
+    /// Phiên đang mở, truy vấn chậm, consumer group hoặc index
+    Insights { instance: String },
+    /// Gợi ý tối ưu
+    Advice { instance: String },
+    /// Nâng phiên bản engine tại chỗ
+    Upgrade { instance: String, version: String },
+    /// Chép một database từ máy chủ ngoài; mật khẩu nguồn đọc từ VDB_SOURCE_PASSWORD
+    Import {
+        instance: String,
+        #[arg(long)]
+        host: String,
+        #[arg(long)]
+        port: Option<u16>,
+        #[arg(long)]
+        user: String,
+        #[arg(long)]
+        db: String,
+        /// Database đích
+        #[arg(long, default_value = "defaultdb")]
+        target: String,
+        /// Nguồn không có TLS
+        #[arg(long)]
+        no_tls: bool,
+    },
+    /// Ngắt một phiên
+    Kill { instance: String, session: u64 },
     /// Log của engine
     Logs {
         instance: String,
@@ -176,6 +214,12 @@ enum BackupCmd {
     List,
     Create { instance: String },
     Delete { id: String },
+    /// Tải các file của bản sao lưu
+    Download {
+        id: String,
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+    },
 }
 
 fn pair(s: &str) -> Result<(String, String), String> {
@@ -375,9 +419,9 @@ fn run(cli: Cli) -> Result<()> {
                 table(&["USER", "QUYỀN", "DATABASE"], rows(&v["users"], &|u| vec![t(&u["name"]), t(&u["access"]), rows(&u["databases"], &|d| vec![t(d)]).concat().join(", ")]));
             })
         }
-        Cmd::Create { name, engine, plan, region, version, nodes, cycle, allow, params, from_backup, no_wait } => {
+        Cmd::Create { name, engine, plan, region, version, nodes, cycle, allow, params, from_backup, coupon, no_wait } => {
             let r = a.post(&format!("/projects/{}/instances", a.project), json!({"name": name, "engine": engine, "plan_id": plan, "region_id": region, "version": version, "node_count": nodes,
-                "cycle_months": cycle, "allowed_cidrs": allow, "params": params.into_iter().collect::<BTreeMap<_, _>>(), "restore_backup_id": from_backup}))?;
+                "cycle_months": cycle, "allowed_cidrs": allow, "params": params.into_iter().collect::<BTreeMap<_, _>>(), "restore_backup_id": from_backup, "coupon": coupon}))?;
             if !no_wait { a.wait(s(&r, "id"))?; }
             show(&r, &|r| println!("{}", s(r, "id")))
         }
@@ -496,8 +540,68 @@ fn run(cli: Cli) -> Result<()> {
                 println!("{}", s(&b, "id"));
                 Ok(())
             }
+            BackupCmd::Download { id, dir } => {
+                let list = a.get(&format!("/projects/{}/backups", a.project))?;
+                let b = list.as_array().into_iter().flatten().find(|b| s(b, "id") == id).context("không có bản sao lưu này")?;
+                fs::create_dir_all(&dir)?;
+                for f in b["objects"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    // Tên file do máy chủ gửi nên chỉ lấy phần tên, không theo đường dẫn.
+                    let out = dir.join(PathBuf::from(f).file_name().context("tên file")?);
+                    let mut r = Client::builder().timeout(None).build()?.get(format!("{}/api/v1/backups/{id}/files/{f}", a.server)).bearer_auth(&a.token).send()?.error_for_status()?;
+                    let mut o = fs::File::create_new(&out).with_context(|| format!("không tạo được {}", out.display()))?;
+                    std::io::copy(&mut r, &mut o)?;
+                    println!("{}", out.display());
+                }
+                Ok(())
+            }
             BackupCmd::Delete { id } => { a.delete(&format!("/backups/{id}"))?; done() }
         },
+        Cmd::Query { instance, query, user, db } => {
+            let query = match query { Some(q) => q, None => { let mut b = String::new(); std::io::stdin().read_to_string(&mut b)?; b } };
+            let v = a.post(&format!("/instances/{}/query", a.find(&instance)?), json!({"query": query, "user": user, "database": db}))?;
+            show(&v, &|v| match v["results"].as_array() {
+                Some(sets) => for r in sets {
+                    let cols: Vec<&str> = r["columns"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                    if cols.is_empty() { println!("{} dòng thay đổi", r["affected"]); continue; }
+                    table(&cols, rows(&r["rows"], &|x| x.as_array().into_iter().flatten().map(t).collect()));
+                    if r["truncated"] == true { eprintln!("(còn nữa, chỉ hiện các dòng đầu)"); }
+                },
+                None => match &v["value"] { Value::String(x) => println!("{x}"), x => println!("{x:#}") },
+            })
+        }
+        Cmd::Insights { instance } => {
+            let v = a.get(&format!("/instances/{}/insights", a.find(&instance)?))?;
+            show(&v, &|v| {
+                if v["sessions"].is_array() {
+                    table(&["PHIÊN", "USER", "DATABASE", "TRẠNG THÁI", "GIÂY", "CÂU LỆNH"], rows(&v["sessions"], &|x| ["id", "user", "database", "state", "seconds", "query"].iter().map(|k| t(&x[*k])).collect()));
+                    println!();
+                    table(&["LẦN", "TB (MS)", "TỔNG (MS)", "CÂU LỆNH"], rows(&v["queries"], &|x| ["calls", "mean_ms", "total_ms", "query"].iter().map(|k| t(&x[*k])).collect()));
+                }
+                if v["groups"].is_array() { table(&["GROUP", "TOPIC", "PARTITION", "CÒN CHẬM"], rows(&v["groups"], &|x| ["group", "topic", "partitions", "lag"].iter().map(|k| t(&x[*k])).collect())); }
+                if v["indices"].is_array() { table(&["INDEX", "TÌNH TRẠNG", "TÀI LIỆU", "BYTE"], rows(&v["indices"], &|x| ["index", "health", "docs.count", "store.size"].iter().map(|k| t(&x[*k])).collect())); }
+            })
+        }
+        Cmd::Advice { instance } => {
+            let v = a.get(&format!("/instances/{}/advice", a.find(&instance)?))?;
+            show(&v, &|v| for x in v.as_array().into_iter().flatten() {
+                println!("{} {}\n    {}", if s(x, "level") == "canh_bao" { "[nên xử lý]" } else { "[gợi ý]" }, s(x, "title"), s(x, "detail"));
+            })
+        }
+        Cmd::Upgrade { instance, version } => {
+            let id = a.find(&instance)?;
+            a.call(Method::PUT, &format!("/instances/{id}/version"), Some(json!({"version": version})))?;
+            a.wait(&id)?;
+            done()
+        }
+        Cmd::Import { instance, host, port, user, db, target, no_tls } => {
+            let id = a.find(&instance)?;
+            let password = std::env::var("VDB_SOURCE_PASSWORD").context("đặt VDB_SOURCE_PASSWORD là mật khẩu của nguồn")?;
+            a.post(&format!("/instances/{id}/import"), json!({"host": host, "port": port, "user": user, "password": password, "database": db, "target": target, "tls": !no_tls}))?;
+            let d = a.wait(&id)?;
+            if s(&d["operation"], "status") == "failed" { bail!("{}", s(&d["operation"], "error")); }
+            done()
+        }
+        Cmd::Kill { instance, session } => { a.delete(&format!("/instances/{}/sessions/{session}", a.find(&instance)?))?; done() }
         Cmd::Logs { instance, node } => {
             println!("{}", s(&a.get(&format!("/instances/{}/logs?node={node}", a.find(&instance)?))?, "text"));
             Ok(())

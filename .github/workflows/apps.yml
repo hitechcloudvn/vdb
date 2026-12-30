@@ -1,0 +1,102 @@
+name: Ứng dụng
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: ["apps/**", ".github/workflows/apps.yml"]
+concurrency:
+  group: apps-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  may-tinh:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, args: "-b deb,rpm,appimage" }
+          - { os: windows-latest, args: "" }
+          - { os: macos-latest, args: "--target universal-apple-darwin" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}" }
+      - uses: actions/setup-node@v5
+        with: { node-version: 24 }
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf
+      - run: corepack enable && pnpm install --frozen-lockfile
+        working-directory: web
+      - run: |
+          # Tauri coi biến rỗng là có chứng thư. Không có chứng thư thì ký tạm (ad-hoc), macOS sẽ cảnh báo khi mở.
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+            export APPLE_SIGNING_IDENTITY=-
+          fi
+          npm ci && npx tauri build ${{ matrix.args }}
+        working-directory: apps/tauri
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.os }}
+          path: |
+            apps/tauri/target/**/release/bundle/**/*.deb
+            apps/tauri/target/**/release/bundle/**/*.rpm
+            apps/tauri/target/**/release/bundle/**/*.AppImage
+            apps/tauri/target/**/release/bundle/**/*.exe
+            apps/tauri/target/**/release/bundle/**/*.msi
+            apps/tauri/target/**/release/bundle/**/*.dmg
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "aarch64-linux-android,armv7-linux-androideabi" }
+      - uses: actions/setup-node@v5
+        with: { node-version: 24 }
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 21 }
+      - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;36.0.0" "ndk;28.2.13676358" > /dev/null
+      - run: corepack enable && pnpm install --frozen-lockfile
+        working-directory: web
+      - name: Build và ký
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf %s "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/vdb.jks"
+            export ANDROID_KEYSTORE="$RUNNER_TEMP/vdb.jks"
+          fi
+          bash apps/tauri/android.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: |
+            apps/tauri/gen/android/app/build/outputs/**/*.apk
+            apps/tauri/gen/android/app/build/outputs/**/*.aab
+  ios:
+    # Bản cho máy mô phỏng, không cần ký. Bản phát hành: xem docs/ung-dung.md.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "aarch64-apple-ios,aarch64-apple-ios-sim" }
+      - uses: actions/setup-node@v5
+        with: { node-version: 24 }
+      - run: corepack enable && pnpm install --frozen-lockfile
+        working-directory: web
+      - run: npm ci && npx tauri ios init --ci && npx tauri ios build --ci --debug --target aarch64-sim
+        working-directory: apps/tauri

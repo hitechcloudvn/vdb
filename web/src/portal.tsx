@@ -1,6 +1,8 @@
 import { type FormEvent, useMemo, useState } from "react";
 import { Link, Navigate, Route, Routes, useNavigate, useSearchParams } from "react-router-dom";
-import { type Obj, useGet, useSend } from "./api";
+import { useQuery } from "@tanstack/react-query";
+import { api, type Obj, useGet, useSend } from "./api";
+import { Alerts, ApiDocs } from "./features";
 import { BackupTable, CidrInput, InstancePage, lines, ParamFields } from "./instance";
 import { logout } from "./login";
 import { Badge, day, Dialog, Empty, ENGINE, EngineMark, Err, Field, Head, Health, Load, Panel, ram, Shell, Table, vnd, when } from "./ui";
@@ -14,7 +16,7 @@ export default function Portal({ me }: { me: Obj }) {
   const pick = (id: string) => { localStorage.setItem("vdb.project", id); setPid(id); };
   const s = useSend<{ id: string }>((r) => { setAdd(false); pick(r.id); });
   const can = p?.role !== "viewer";
-  return <Shell nav={[["/", "Instance"], ["/sao-luu", "Sao lưu"], ["/hoa-don", "Hoá đơn"], ["/truy-cap", "Thành viên và token"], ["/nhat-ky", "Nhật ký"]]}
+  return <Shell nav={[["/", "Instance"], ["/sao-luu", "Sao lưu"], ["/canh-bao", "Cảnh báo"], ["/hoa-don", "Hoá đơn"], ["/truy-cap", "Thành viên và token"], ["/nhat-ky", "Nhật ký"], ["/api", "REST API"]]}
     side={<><select aria-label="Project" value={p?.id} onChange={(e) => e.target.value === "+" ? setAdd(true) : pick(e.target.value)}>{me.projects.map((x: Obj) => <option key={x.id} value={x.id}>{x.name}</option>)}<option value="+">Tạo project mới…</option></select>
       <span>{me.user.email}</span><button className="link" onClick={logout}>Đăng xuất</button></>}>
     {add && <Dialog title="Tạo project" submit="Tạo project" busy={s.isPending} error={s.error} onClose={() => setAdd(false)} onSubmit={(f) => s.mutate(["POST", "/projects", { name: f.get("name") }])}>
@@ -22,7 +24,7 @@ export default function Portal({ me }: { me: Obj }) {
     {p ? <Routes key={p.id}>
       <Route path="/" element={<List pid={p.id} can={can} />} /><Route path="/tao" element={<Create pid={p.id} />} /><Route path="/i/:id" element={<InstancePage />} />
       <Route path="/sao-luu" element={<><Head title="Sao lưu" /><Panel><BackupTable pid={p.id} can={can} /></Panel></>} />
-      <Route path="/hoa-don" element={<Invoices pid={p.id} />} /><Route path="/truy-cap" element={<Access p={p} me={me} />} /><Route path="/nhat-ky" element={<Audit pid={p.id} />} />
+      <Route path="/hoa-don" element={<Invoices pid={p.id} />} /><Route path="/truy-cap" element={<Access p={p} me={me} />} /><Route path="/canh-bao" element={<Alerts pid={p.id} can={can} />} /><Route path="/api" element={<ApiDocs pid={p.id} />} /><Route path="/nhat-ky" element={<Audit pid={p.id} />} />
       <Route path="*" element={<Navigate to="/" replace />} /></Routes> : <Empty title="Bạn chưa thuộc project nào"><button className="primary" onClick={() => setAdd(true)}>Tạo project</button></Empty>}
   </Shell>;
 }
@@ -40,7 +42,8 @@ function Create({ pid }: { pid: string }) {
   const nav = useNavigate();
   const [sp] = useSearchParams();
   const cat = useGet("/catalog");
-  const backups = useGet<Obj[]>(`/projects/${pid}/backups`);
+  const backups = useGet<Obj[]>(`/projects/${pid}/backups`, (d) => d?.some((b) => b.id === sp.get("backup") && b.state === "running") ? 2000 : false);
+  const [coupon, setCoupon] = useState("");
   const from = backups.data?.find((b) => b.id === sp.get("backup"));
   const [f, setF] = useState<Obj>({ engine: "postgresql", node_count: 1, cycle_months: 1, name: "", cidrs: "", params: {}, backup_enabled: true });
   const set = (v: Obj) => setF((o) => ({ ...o, ...v }));
@@ -48,15 +51,18 @@ function Create({ pid }: { pid: string }) {
   const engine = from?.engine ?? f.engine;
   const e = cat.data?.engines.find((x: Obj) => x.id === engine);
   const plans = useMemo(() => (cat.data?.plans ?? []).filter((p: Obj) => p.engine === engine), [cat.data, engine]);
+  const n = e?.node_counts.includes(f.node_count) ? f.node_count : 1;
+  const plan = plans.find((p: Obj) => p.id === f.plan_id) ?? plans.find((p: Obj) => p.recommended) ?? plans[0];
+  const quote = useQuery<Obj, Error>({ queryKey: ["quote", pid, plan?.id, n, f.cycle_months, f.coupon], enabled: !!plan, retry: false, placeholderData: (o) => o, queryFn: () => api("POST", `/projects/${pid}/quote`, { plan_id: plan.id, node_count: n, cycle_months: f.cycle_months, coupon: f.coupon || null }) });
   if (!cat.data || (sp.has("backup") && !backups.data)) return <Load q={cat}><p className="muted">Đang tải…</p></Load>;
   if (sp.has("backup") && !from) return <Head title="Bản sao lưu không còn tồn tại" />;
-  const plan = plans.find((p: Obj) => p.id === f.plan_id) ?? plans.find((p: Obj) => p.recommended) ?? plans[0];
+  if (from && !["running", "completed"].includes(from.state)) return <Head title="Bản sao lưu này không dùng được" />;
+  const waiting = from?.state === "running";
   const regions = cat.data.regions.filter((r: Obj) => r.enabled);
   const region = regions.find((r: Obj) => r.id === f.region_id) ?? regions[0];
   const version = f.version ?? from?.version ?? e.versions.find((v: Obj) => v.is_default)?.version;
-  const n = e.node_counts.includes(f.node_count) ? f.node_count : 1;
-  const sub = (plan?.price_vnd ?? 0) * n * f.cycle_months, vat = Math.round(sub * cat.data.vat_percent / 100);
-  const go = (ev: FormEvent) => { ev.preventDefault(); s.mutate(["POST", `/projects/${pid}/instances`, { name: f.name, engine, version, plan_id: plan.id, region_id: region.id, node_count: n, cycle_months: f.cycle_months, allowed_cidrs: lines(f.cidrs), params: f.params, backup_enabled: f.backup_enabled, restore_backup_id: from?.id ?? null }]); };
+  const t = quote.data;
+  const go = (ev: FormEvent) => { ev.preventDefault(); s.mutate(["POST", `/projects/${pid}/instances`, { name: f.name, engine, version, plan_id: plan.id, region_id: region.id, node_count: n, cycle_months: f.cycle_months, allowed_cidrs: lines(f.cidrs), params: f.params, backup_enabled: f.backup_enabled, restore_backup_id: from?.id ?? null, coupon: f.coupon || null }]); };
   const radio = (name: string, value: string, checked: boolean, on: () => void, body: React.ReactNode, disabled = false) => <label key={value}><input type="radio" name={name} checked={checked} disabled={disabled} onChange={on} />{body}</label>;
   return <><Head title={from ? `Khôi phục ${from.instance_name}` : "Tạo instance"} />
     {from && <p className="note">Tạo instance {ENGINE[engine]} mới với dữ liệu lúc {when(from.created_at)}. Instance cũ không thay đổi.</p>}
@@ -77,8 +83,9 @@ function Create({ pid }: { pid: string }) {
     </div><section className="panel stack"><h2>Tóm tắt</h2>
       <dl><dt>Engine</dt><dd>{ENGINE[engine]} {version}</dd><dt>Gói</dt><dd>{plan?.name} × {n} node</dd><dt>Vùng</dt><dd>{region?.name ?? "–"}</dd></dl>
       <Field label="Chu kỳ thanh toán"><select value={f.cycle_months} onChange={(x) => set({ cycle_months: +x.target.value })}>{cat.data.cycles.map((c: number) => <option key={c} value={c}>{c} tháng</option>)}</select></Field>
-      <dl><dt>Tạm tính</dt><dd>{vnd(sub)}</dd><dt>VAT {cat.data.vat_percent}%</dt><dd>{vnd(vat)}</dd></dl><div><small>Tổng cho {f.cycle_months} tháng</small><div className="total">{vnd(sub + vat)}</div></div>
-      <Err e={s.error} /><button className="primary" disabled={s.isPending || !region || !plan}>{s.isPending ? "Đang tạo…" : "Tạo instance"}</button></section></form></>;
+      <div className="row" style={{ flexWrap: "nowrap", alignItems: "end" }}><Field label="Mã giảm giá"><input value={coupon} onChange={(x) => setCoupon(x.target.value)} onKeyDown={(x) => { if (x.key === "Enter") { x.preventDefault(); set({ coupon: coupon.trim() }); } }} autoComplete="off" /></Field><button type="button" onClick={() => set({ coupon: coupon.trim() })}>Áp dụng</button></div>
+      <Err e={quote.error} />{t && !quote.error && <><dl><dt>Tạm tính</dt><dd>{vnd(t.list_vnd)}</dd>{t.discount_vnd > 0 && <><dt>Giảm {t.discount_percent}%</dt><dd className="ok">−{vnd(t.discount_vnd)}</dd></>}<dt>VAT {cat.data.vat_percent}%</dt><dd>{vnd(t.vat_vnd)}</dd></dl><div><small>Tổng cho {f.cycle_months} tháng</small><div className="total">{vnd(t.total_vnd)}</div></div></>}
+      <Err e={s.error} /><button className="primary" disabled={s.isPending || !region || !plan || waiting || !!quote.error}>{waiting ? "Đang sao lưu bản gốc…" : s.isPending ? "Đang tạo…" : "Tạo instance"}</button></section></form></>;
 }
 
 function Invoices({ pid }: { pid: string }) {
@@ -112,6 +119,7 @@ export const ACTION: Record<string, string> = {
   "instance.create": "Tạo instance", "instance.update": "Sửa cài đặt", "instance.delete": "Xoá instance", "instance.restart": "Khởi động lại", "instance.stop": "Dừng", "instance.start": "Khởi động", "instance.apply": "Đổi tham số", "instance.plan": "Đổi gói", "instance.scale": "Đổi số node", "instance.failover": "Chuyển node chính", "instance.provision": "Thử lại khởi tạo", "instance.suspend": "Tạm ngưng", "instance.resume": "Mở lại",
   "database.create": "Tạo database", "database.drop": "Xoá database", "user.create": "Tạo user", "user.drop": "Xoá user", "user.reveal": "Xem mật khẩu", "user.reset_password": "Đổi mật khẩu", "topic.create": "Tạo topic", "topic.delete": "Xoá topic", "backup.create": "Sao lưu", "backup.delete": "Xoá bản sao lưu",
   "project.create": "Tạo project", "project.rename": "Đổi tên project", "project.update": "Sửa hạn mức", "member.invite": "Mời thành viên", "member.remove": "Gỡ thành viên", "token.create": "Tạo token", "token.delete": "Thu hồi token", "invoice.pay": "Ghi nhận thanh toán",
+  "alert_channel.create": "Thêm kênh cảnh báo", "alert_channel.delete": "Xoá kênh cảnh báo", "alert_rule.create": "Thêm quy tắc cảnh báo", "alert_rule.delete": "Xoá quy tắc cảnh báo", "instance.import": "Chuyển dữ liệu", "session.kill": "Ngắt phiên", "console.query": "Chạy lệnh trên web", "backup.download": "Tải bản sao lưu", "coupon.save": "Lưu mã giảm giá",
   "node.create": "Thêm máy chủ", "node.update": "Sửa máy chủ", "node.delete": "Gỡ máy chủ", "region.update": "Sửa vùng", "plan.save": "Lưu gói", "version.save": "Lưu phiên bản", "account.disable": "Khoá tài khoản", "account.enable": "Mở khoá tài khoản",
 };
 export const detail = (d: Obj) => Object.entries(d).filter(([, v]) => v !== null && v !== "" && typeof v !== "object").map(([k, v]) => `${k}: ${v}`).join(", ");

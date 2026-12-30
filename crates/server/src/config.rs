@@ -29,6 +29,8 @@ pub struct Config {
     pub app_origins: Vec<String>,
     /// Đứng sau reverse proxy: lấy IP khách từ X-Forwarded-For.
     pub trust_proxy: bool,
+    /// Cho webhook và chuyển dữ liệu gọi tới địa chỉ nội bộ, webhook dùng http; chỉ để phát triển.
+    pub allow_private_targets: bool,
     pub dev_login: bool,
     pub oidc: Option<Oidc>,
 }
@@ -122,6 +124,7 @@ impl Config {
             auto_failover: flag("VDB_AUTO_FAILOVER", true)?,
             app_origins: list("VDB_APP_ORIGINS", "tauri://localhost,http://tauri.localhost,https://tauri.localhost,https://vdb-app.localhost"),
             trust_proxy: flag("VDB_TRUST_PROXY", false)?,
+            allow_private_targets: flag("VDB_ALLOW_PRIVATE_TARGETS", false)?,
             dev_login,
             oidc,
         })

@@ -123,7 +123,7 @@ pub async fn invoices(State(app): State<Shared>, a: Auth, Path(pid): Path<Uuid>)
 pub async fn backups(State(app): State<Shared>, a: Auth, Path(pid): Path<Uuid>) -> ApiResult<Json<Vec<Value>>> {
     a.project(&app, pid, Role::Viewer).await?;
     Ok(Json(sqlx::query_scalar(
-        "SELECT to_jsonb(b) - 'objects' || jsonb_build_object('instance_name', i.name, 'instance_deleted', i.deleted_at IS NOT NULL)
+        "SELECT to_jsonb(b) || jsonb_build_object('instance_name', i.name, 'instance_deleted', i.deleted_at IS NOT NULL)
          FROM backups b JOIN instances i ON i.id = b.instance_id WHERE b.project_id = $1 ORDER BY b.created_at DESC LIMIT 500").bind(pid).fetch_all(&app.db).await?))
 }
 

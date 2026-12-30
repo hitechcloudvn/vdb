@@ -4,10 +4,10 @@ use super::*;
 const UID: u64 = 999;
 const DATA: &str = "/var/lib/mysql";
 
-fn maria(c: &Cluster) -> bool {
+pub(super) fn maria(c: &Cluster) -> bool {
     c.engine() == Engine::Mariadb
 }
-fn cli(c: &Cluster) -> &'static str {
+pub(super) fn cli(c: &Cluster) -> &'static str {
     if maria(c) { "mariadb --defaults-extra-file=/vdb/client.cnf" } else { "mysql --defaults-extra-file=/vdb/client.cnf" }
 }
 
@@ -55,7 +55,7 @@ pub fn spec(c: &Cluster, m: &Member) -> Result<ContainerSpec> {
     Ok(s)
 }
 
-async fn sql(c: &Cluster, m: &Member, sql: &str) -> Result<String> {
+pub(super) async fn sql(c: &Cluster, m: &Member, sql: &str) -> Result<String> {
     c.sh(m, &format!(r#"printf '%s' "$VDB_SQL" | {} -N"#, cli(c)), &[("VDB_SQL", sql)]).await
 }
 

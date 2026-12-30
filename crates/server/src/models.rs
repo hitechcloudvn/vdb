@@ -173,6 +173,7 @@ pub struct Invoice {
     pub subtotal_vnd: i64,
     pub vat_vnd: i64,
     pub total_vnd: i64,
+    pub discount_vnd: i64,
     pub status: String,
     pub period_start: DateTime<Utc>,
     pub period_end: DateTime<Utc>,

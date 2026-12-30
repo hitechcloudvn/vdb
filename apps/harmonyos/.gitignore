@@ -1,0 +1,5 @@
+build/
+oh_modules/
+.hvigor/
+local.properties
+entry/src/main/resources/rawfile/web/

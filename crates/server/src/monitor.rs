@@ -27,6 +27,7 @@ pub async fn run(app: Shared) -> Result<()> {
             if n.is_multiple_of(6) {
                 if let Err(e) = billing::tick(&app).await { tracing::error!("billing: {e:#}"); }
                 if let Err(e) = backups(&app).await { tracing::error!("lịch sao lưu: {e:#}"); }
+                if let Err(e) = crate::alerts::tick(&app).await { tracing::error!("cảnh báo: {e:#}"); }
                 if let Err(e) = cleanup(&app).await { tracing::error!("dọn dẹp: {e:#}"); }
             }
             n += 1;
@@ -51,7 +52,7 @@ async fn check_nodes(app: &App) -> Result<()> {
 async fn check_instances(app: &App, metrics: bool, disk: bool) -> Result<()> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT i.id FROM instances i WHERE i.state = 'running'
-         AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.instance_id = i.id AND o.status IN ('queued','running') AND o.kind <> 'backup')").fetch_all(&app.db).await?;
+         AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.instance_id = i.id AND o.status IN ('queued','running') AND o.kind NOT IN ('backup','import'))").fetch_all(&app.db).await?;
     futures_util::stream::iter(ids).for_each_concurrent(16, |id| async move {
         if let Err(e) = check_instance(app, id, metrics, disk).await {
             tracing::warn!(instance = %id, "kiểm tra: {e:#}");

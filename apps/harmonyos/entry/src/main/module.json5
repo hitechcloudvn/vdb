@@ -1,0 +1,30 @@
+{
+  "module": {
+    "name": "entry",
+    "type": "entry",
+    "description": "$string:module_desc",
+    "mainElement": "EntryAbility",
+    "deviceTypes": ["phone", "tablet", "2in1"],
+    "deliveryWithInstall": true,
+    "installationFree": false,
+    "pages": "$profile:main_pages",
+    "requestPermissions": [{ "name": "ohos.permission.INTERNET" }],
+    "abilities": [
+      {
+        "name": "EntryAbility",
+        "srcEntry": "./ets/entryability/EntryAbility.ets",
+        "description": "$string:module_desc",
+        "icon": "$media:icon",
+        "label": "$string:ability_label",
+        "startWindowIcon": "$media:icon",
+        "startWindowBackground": "$color:start_window",
+        "exported": true,
+        "launchType": "singleton",
+        "skills": [
+          { "entities": ["entity.system.home"], "actions": ["ohos.want.action.home"] },
+          { "entities": ["entity.system.browsable"], "actions": ["ohos.want.action.viewData"], "uris": [{ "scheme": "vn.hitechcloud.vdb", "host": "auth" }] }
+        ]
+      }
+    ]
+  }
+}

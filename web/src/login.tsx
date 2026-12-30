@@ -13,15 +13,17 @@ export async function logout() {
 /** Chỉ hiện nội dung khi đã đăng nhập. */
 export function Gate({ children }: { children: (me: Obj) => ReactNode }) {
   const qc = useQueryClient();
-  const me = useGet("/me");
+  // Ứng dụng chưa có token thì vào thẳng trang đăng nhập, không chờ máy chủ.
+  const [signedIn, setSignedIn] = useState(!isNative || !!session.token);
+  const me = useGet(signedIn ? "/me" : null);
   const [error, setError] = useState("");
-  useEffect(() => { if (isNative) listenLogin(() => void qc.resetQueries(), setError); }, [qc]);
+  useEffect(() => { if (isNative) listenLogin(() => { setSignedIn(true); void qc.resetQueries(); }, setError); }, [qc]);
   if (me.data && !(me.error?.status === 401)) return <>{children(me.data)}</>;
-  if (me.isPending) return null;
-  return <Login error={error || (me.error && ![401, 403].includes(me.error.status) ? me.error.message : "")} />;
+  if (signedIn && me.isPending) return isNative ? <p className="muted pad" role="status">Đang kết nối {session.server}…</p> : null;
+  return <Login onDone={() => setSignedIn(true)} error={error || (me.error && ![401, 403].includes(me.error.status) ? me.error.message : "")} />;
 }
 
-function Login({ error }: { error: string }) {
+function Login({ error, onDone }: { error: string; onDone: () => void }) {
   const qc = useQueryClient();
   const m = useGet("/auth/methods");
   const [email, setEmail] = useState("");
@@ -33,6 +35,7 @@ function Login({ error }: { error: string }) {
     try {
       const r = await api("POST", "/auth/dev", { email, realm, app: isNative });
       if (isNative) session.token = r.token;
+      onDone();
       await qc.resetQueries();
     } catch (e) { setErr(e as Error); }
   };
@@ -43,6 +46,7 @@ function Login({ error }: { error: string }) {
     <div><img className="logo" src={`${import.meta.env.BASE_URL}logo.svg`} alt="HiTechCloud" />
       <h2>Đăng nhập</h2>
       <Err e={error || failed ? new Error(error || failed!) : err ?? m.error} />
+      {isNative && m.isPending && <p className="muted" role="status">Đang kết nối {session.server}…</p>}
       <div className="go">
         {m.data?.oidc && (isNative
           ? <button className="primary" onClick={() => startLogin().catch(setErr)}>Đăng nhập bằng HiTechCloud ID</button>

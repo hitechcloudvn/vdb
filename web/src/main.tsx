@@ -12,7 +12,8 @@ import { Gate } from "./login";
 const App = __APP__ === "admin" ? lazy(() => import("./admin")) : lazy(() => import("./portal"));
 const Router = isNative ? HashRouter : BrowserRouter;
 const qc = new QueryClient({ defaultOptions: { queries: {
-  staleTime: 5000, retry: (n, e) => n < 2 && !(e instanceof ApiError && e.status >= 400 && e.status < 500),
+  // Vẫn gửi khi trình duyệt báo mất mạng, để lỗi hiện ra thay vì chờ mãi.
+  networkMode: "always", staleTime: 5000, retry: (n, e) => n < 2 && !(e instanceof ApiError && e.status >= 400 && e.status < 500),
 } } });
 
 createRoot(document.getElementById("root")!).render(<StrictMode><QueryClientProvider client={qc}>

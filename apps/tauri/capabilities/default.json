@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Giao diện chỉ được nghe sự kiện và gọi hai lệnh của ứng dụng",
+  "windows": ["main"],
+  "permissions": ["core:event:default"]
+}

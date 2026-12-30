@@ -1,12 +1,15 @@
+mod alerts;
 mod api;
 mod auth;
 mod billing;
 mod config;
+mod console;
 mod crypto;
 mod docker;
 mod engines;
 mod error;
 mod gateway;
+mod limit;
 mod models;
 mod monitor;
 mod ops;
@@ -24,6 +27,7 @@ pub struct App {
     pub store: Arc<dyn ObjectStore>,
     pub store_prefix: ObjPath,
     pub http: reqwest::Client,
+    pub limiter: limit::Limiter,
 }
 pub type Shared = Arc<App>;
 
@@ -32,6 +36,9 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,sqlx=warn".into()))
         .init();
+    // Các thư viện bật cả hai bộ mã hoá của rustls nên phải chọn rõ một bộ.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let cfg = config::Config::from_env()?;
     let db = sqlx::postgres::PgPoolOptions::new().max_connections(20).connect(&cfg.database_url).await.context("kết nối metadata DB")?;
     sqlx::migrate!().run(&db).await?;
@@ -45,6 +52,7 @@ async fn main() -> Result<()> {
     let app = Arc::new(App {
         db, vault, ca, store: Arc::from(store), store_prefix,
         http: reqwest::Client::builder().timeout(std::time::Duration::from_secs(15)).build()?,
+        limiter: Default::default(),
         cfg,
     });
 

@@ -1,12 +1,13 @@
 {
   "name": "vdb-web",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
+  "packageManager": "pnpm@10.28.0",
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
-    "build": "tsc --noEmit && vite build && VDB_APP=admin vite build"
+    "build": "tsc --noEmit && vite build && vite build --mode admin"
   },
   "dependencies": {
     "@fontsource/sarabun": "^6.0.1",

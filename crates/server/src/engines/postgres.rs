@@ -29,7 +29,8 @@ pub fn spec(c: &Cluster, m: &Member) -> Result<ContainerSpec> {
          ssl_min_protocol_version = 'TLSv1.2'\npassword_encryption = 'scram-sha-256'\n\
          shared_buffers = {}MB\neffective_cache_size = {}MB\nmax_connections = {}\n\
          wal_level = replica\nhot_standby = on\nmax_wal_senders = 10\nwal_keep_size = 1024MB\nwal_log_hints = on\n\
-         max_wal_size = 2GB\ncheckpoint_completion_target = 0.9\nrandom_page_cost = 1.1\nlog_connections = off\ntimezone = 'UTC'\n",
+         max_wal_size = 2GB\ncheckpoint_completion_target = 0.9\nrandom_page_cost = 1.1\nlog_connections = off\ntimezone = 'UTC'\n\
+         shared_preload_libraries = 'pg_stat_statements'\npg_stat_statements.track_utility = off\n",
         ram / 4, ram * 3 / 4, max_connections(c, m),
     );
     for k in ["work_mem", "maintenance_work_mem", "statement_timeout", "idle_in_transaction_session_timeout", "log_min_duration_statement", "autovacuum"] {
@@ -67,7 +68,7 @@ pub fn spec(c: &Cluster, m: &Member) -> Result<ContainerSpec> {
     Ok(s)
 }
 
-async fn sql(c: &Cluster, m: &Member, db: &str, sql: &str) -> Result<String> {
+pub(super) async fn sql(c: &Cluster, m: &Member, db: &str, sql: &str) -> Result<String> {
     c.sh(m, r#"printf '%s' "$VDB_SQL" | gosu postgres psql -X -q -At -v ON_ERROR_STOP=1 -d "$VDB_DB""#, &[("VDB_SQL", sql), ("VDB_DB", db)]).await
 }
 
@@ -80,7 +81,7 @@ pub async fn bootstrap(c: &Cluster, m: &Member) -> Result<()> {
     let pw = &c.sys;
     sql(c, m, "postgres", &format!(
         "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'vdb_repl') THEN CREATE ROLE vdb_repl REPLICATION LOGIN; END IF; END $$;\n\
-         ALTER ROLE vdb_repl PASSWORD '{pw}';\nREVOKE CONNECT ON DATABASE postgres FROM PUBLIC;\nREVOKE CONNECT ON DATABASE template1 FROM PUBLIC;"
+         ALTER ROLE vdb_repl PASSWORD '{pw}';\nREVOKE CONNECT ON DATABASE postgres FROM PUBLIC;\nREVOKE CONNECT ON DATABASE template1 FROM PUBLIC;\nCREATE EXTENSION IF NOT EXISTS pg_stat_statements;"
     )).await?;
     Ok(())
 }

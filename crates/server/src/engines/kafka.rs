@@ -133,9 +133,50 @@ pub async fn delete_topic(c: &Cluster, name: &str) -> Result<()> {
     run(c, first(c)?, &format!("{BIN}/kafka-topics.sh {ADMIN} --delete --topic '{}'", name.replace('.', "\\.")), &[]).await.map(drop)
 }
 
+/// Số bản ghi mỗi consumer group còn chậm so với cuối topic.
+pub async fn groups(c: &Cluster) -> Result<Vec<Group>> {
+    let out = run(c, first(c)?, &format!("{BIN}/kafka-consumer-groups.sh {ADMIN} --describe --all-groups 2>/dev/null"), &[]).await?;
+    Ok(parse_groups(&out))
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Group {
+    pub group: String,
+    pub topic: String,
+    pub partitions: i32,
+    pub lag: i64,
+    /// Số partition đang có consumer nhận.
+    pub active: i32,
+}
+
+/// Cột: GROUP TOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET LAG CONSUMER-ID HOST CLIENT-ID, đọc theo tên vì thứ tự đổi giữa các phiên bản.
+fn parse_groups(out: &str) -> Vec<Group> {
+    let mut v: Vec<Group> = vec![];
+    let mut head: Vec<&str> = vec![];
+    for l in out.lines() {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        if f.first() == Some(&"GROUP") { head = f; continue; }
+        let get = |k: &str| head.iter().position(|h| *h == k).and_then(|i| f.get(i)).copied();
+        let (Some(group), Some(topic), Some(lag)) = (get("GROUP"), get("TOPIC"), get("LAG")) else { continue };
+        if topic == "-" { continue; }
+        let lag = lag.parse().unwrap_or(0);
+        let active = i32::from(get("CONSUMER-ID").is_some_and(|c| c != "-"));
+        match v.iter_mut().find(|g| g.group == group && g.topic == topic) {
+            Some(g) => { g.partitions += 1; g.lag += lag; g.active += active; }
+            None => v.push(Group { group: group.into(), topic: topic.into(), partitions: 1, lag, active }),
+        }
+    }
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn consumer_groups() {
+        let g = parse_groups("\nGROUP TOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET LAG CONSUMER-ID HOST CLIENT-ID\nden don 0 5 9 4 c-1 /1.1.1.1 c\nden don 1 2 2 0 - - -\n");
+        assert_eq!(g, vec![Group { group: "den".into(), topic: "don".into(), partitions: 2, lag: 4, active: 1 }]);
+    }
     #[test]
     fn parses_describe() {
         let out = "Topic: a.b\tTopicId: x\tPartitionCount: 3\tReplicationFactor: 1\tConfigs: retention.ms=3600000\n\tTopic: a.b\tPartition: 0\tLeader: 0\n";

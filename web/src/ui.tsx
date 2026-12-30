@@ -28,7 +28,7 @@ export const Health = ({ i }: { i: Obj }) => <Badge s={i.state === "running" && 
 export const ENGINE: Record<string, string> = { vcas: "vCAS", mariadb: "MariaDB", postgresql: "PostgreSQL", mysql: "MySQL", opensearch: "OpenSearch", kafka: "Kafka", redis: "Redis", valkey: "Valkey" };
 export const EngineMark = ({ e }: { e: string }) => <span className="mark" data-e={e} aria-hidden>{({ vcas: "vC", mariadb: "Ma", postgresql: "Pg", mysql: "My", opensearch: "Os", kafka: "Kf", redis: "Re", valkey: "Vk" } as Obj)[e]}</span>;
 export const ACCESS: Record<string, string> = { admin: "Toàn quyền", readwrite: "Đọc và ghi", readonly: "Chỉ đọc", writeonly: "Chỉ ghi" };
-export const OPS: Record<string, string> = { provision: "Khởi tạo", apply: "Áp dụng cấu hình", scale: "Đổi số node", restart: "Khởi động lại", start: "Khởi động", stop: "Dừng", failover: "Chuyển đổi node chính", rebuild: "Dựng lại replica", backup: "Sao lưu", delete: "Xoá" };
+export const OPS: Record<string, string> = { provision: "Khởi tạo", apply: "Áp dụng cấu hình", scale: "Đổi số node", restart: "Khởi động lại", start: "Khởi động", stop: "Dừng", failover: "Chuyển đổi node chính", rebuild: "Dựng lại replica", backup: "Sao lưu", import: "Chuyển dữ liệu", delete: "Xoá" };
 
 export function Err({ e }: { e?: Error | null }) { return e ? <p className="alert bad" role="alert">{e.message}</p> : null; }
 export function Load({ q, children }: { q: { isPending: boolean; error: ApiError | null; data?: any }; children: ReactNode }) {
