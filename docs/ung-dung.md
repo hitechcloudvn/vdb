@@ -1,6 +1,6 @@
 # Build và ký ứng dụng
 
-Mọi ứng dụng dùng chung giao diện trong `web`, build bằng `VDB_APP=native`. Địa chỉ máy chủ mặc định là `https://vdb.hitechcloud.vn`, đổi được ở màn hình đăng nhập. Ứng dụng đăng nhập bằng trình duyệt của máy rồi quay lại qua liên kết `vn.hitechcloud.vdb://`.
+Mọi ứng dụng dùng chung giao diện trong `web`, build bằng `vite build --mode native`. Địa chỉ máy chủ mặc định là `https://vdb.hitechcloud.vn`, đổi được ở màn hình đăng nhập. Ứng dụng đăng nhập bằng trình duyệt của máy rồi quay lại qua liên kết `vn.hitechcloud.vdb://`.
 
 Trước khi build: `pnpm -C web install --frozen-lockfile`.
 
