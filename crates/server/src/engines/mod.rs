@@ -6,7 +6,7 @@ mod kafka;
 mod memcached;
 mod mysql;
 mod opensearch;
-mod postgres;
+pub mod postgres;
 
 use crate::{
     crypto::Leaf,

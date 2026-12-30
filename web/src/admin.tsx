@@ -8,11 +8,11 @@ import { Badge, day, Dialog, ENGINE, EngineMark, Field, Head, Health, Load, OPS,
 
 export default function Admin({ me }: { me: Obj }) {
   const can = me.user.staff_role === "admin";
-  return <Shell nav={[["/", "Tổng quan"], ["/instance", "Instance"], ["/thao-tac", "Thao tác"], ["/may-chu", "Máy chủ"], ["/vung", "Vùng"], ["/goi", "Gói và giá"], ["/phien-ban", "Phiên bản"], ["/project", "Project"], ["/tai-khoan", "Tài khoản"], ["/hoa-don", "Hoá đơn"], ["/giam-gia", "Mã giảm giá"], ["/nhat-ky", "Nhật ký"]]}
+  return <Shell nav={[["/", "Tổng quan"], ["/instance", "Instance"], ["/thao-tac", "Thao tác"], ["/may-chu", "Máy chủ"], ["/vung", "Vùng"], ["/goi", "Gói và giá"], ["/phien-ban", "Phiên bản"], ["/project", "Project"], ["/tai-khoan", "Tài khoản"], ["/hoa-don", "Hoá đơn"], ["/giam-gia", "Mã giảm giá"], ["/thong-bao", "Thông báo"], ["/nhat-ky", "Nhật ký"]]}
     side={<><span>{me.user.email}</span><button className="link" onClick={logout}>Đăng xuất</button></>}><Routes>
     <Route path="/" element={<Overview />} /><Route path="/instance" element={<Instances />} /><Route path="/i/:id" element={<InstancePage />} /><Route path="/thao-tac" element={<Ops />} />
     <Route path="/may-chu" element={<Nodes can={can} />} /><Route path="/vung" element={<Regions can={can} />} /><Route path="/goi" element={<Plans can={can} />} /><Route path="/phien-ban" element={<Versions can={can} />} />
-    <Route path="/project" element={<Projects can={can} />} /><Route path="/tai-khoan" element={<Users can={can} />} /><Route path="/hoa-don" element={<Invoices can={can} />} /><Route path="/giam-gia" element={<Coupons can={can} />} /><Route path="/nhat-ky" element={<Audit />} />
+    <Route path="/project" element={<Projects can={can} />} /><Route path="/tai-khoan" element={<Users can={can} />} /><Route path="/hoa-don" element={<Invoices can={can} />} /><Route path="/giam-gia" element={<Coupons can={can} />} /><Route path="/thong-bao" element={<News can={can} />} /><Route path="/nhat-ky" element={<Audit />} />
     <Route path="*" element={<Navigate to="/" replace />} /></Routes></Shell>;
 }
 
@@ -124,5 +124,16 @@ function Coupons({ can }: { can: boolean }) {
       <T name="code" label="Mã" v={e.code} ro={!!e.code} hint="Chữ, số và dấu -, từ 3 đến 32 ký tự." /><N name="p" label="Phần trăm giảm" v={e.percent} min={1} /><Field label="Số lần dùng tối đa" hint="Để trống là không giới hạn."><input name="m" type="number" min={1} defaultValue={e.max_uses ?? ""} /></Field>
       <Field label="Engine"><select name="engine" defaultValue={e.engine ?? ""}><option value="">Tất cả</option>{Object.entries(ENGINE).map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select></Field>
       <Field label="Ngày hết hạn"><input name="x" type="date" defaultValue={e.expires_at?.slice(0, 10) ?? ""} /></Field><C name="on" label="Đang dùng được" v={e.enabled} /></Dialog>}</>;
+}
+function News({ can }: { can: boolean }) {
+  const [add, setAdd] = useState(false), [drop, setDrop] = useState<Obj | null>(null);
+  const s = useSend(() => { setAdd(false); setDrop(null); });
+  const live = (n: Obj) => Date.now() > Date.parse(n.ends_at) ? <span className="badge idle"><i aria-hidden />Đã hết hạn</span> : Date.now() < Date.parse(n.starts_at) ? <Badge s="queued" /> : <span className="badge ok"><i aria-hidden />Đang hiện</span>;
+  return <><Page title="Thông báo" path="/admin/announcements" note="Thông báo hiện ở đầu trang của mọi khách hàng trong khoảng thời gian đã đặt." action={can && <button className="primary" onClick={() => setAdd(true)}>Thêm thông báo</button>} cols={["Tiêu đề", "Mức", "Từ", "Đến", "Trạng thái", ""]}
+    row={(n) => [<span><b>{n.title}</b><small style={{ display: "block" }}>{n.body}</small></span>, n.level === "warning" ? "Cảnh báo" : "Thông tin", when(n.starts_at), when(n.ends_at), live(n), can && <button className="link del" onClick={() => setDrop(n)}>Gỡ</button>]} />
+    {add && <Dialog title="Thêm thông báo" submit="Đăng" busy={s.isPending} error={s.error} onClose={() => setAdd(false)} onSubmit={(f) => s.mutate(["POST", "/admin/announcements", { level: f.get("level"), title: f.get("title"), body: f.get("body"), starts_at: f.get("from") ? new Date(String(f.get("from"))).toISOString() : null, ends_at: new Date(String(f.get("to"))).toISOString() }])}>
+      <T name="title" label="Tiêu đề" hint="Tối đa 120 ký tự." /><Field label="Nội dung"><textarea name="body" rows={3} maxLength={1000} /></Field><Field label="Mức"><select name="level"><option value="info">Thông tin</option><option value="warning">Cảnh báo</option></select></Field>
+      <Field label="Bắt đầu" hint="Để trống là hiện ngay."><input name="from" type="datetime-local" /></Field><Field label="Kết thúc"><input name="to" type="datetime-local" required /></Field></Dialog>}
+    {drop && <Dialog danger title="Gỡ thông báo?" submit="Gỡ" busy={s.isPending} error={s.error} onClose={() => setDrop(null)} onSubmit={() => s.mutate(["DELETE", `/admin/announcements/${drop.id}`])}><p>"{drop.title}" không còn hiện với khách hàng.</p></Dialog>}</>;
 }
 const Audit = () => <Page title="Nhật ký" path="/admin/audit" search cols={["Thời điểm", "Thao tác", "Người thực hiện", "Project", "Chi tiết"]} row={(l) => [when(l.at), <b>{ACTION[l.action] ?? l.action}</b>, l.actor === "system" ? "Hệ thống" : l.actor, l.project_name ?? "–", <small>{detail(l.detail)}</small>]} />;

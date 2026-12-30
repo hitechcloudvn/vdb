@@ -4,7 +4,7 @@ import { isAdmin, isNative, type Obj, session, useGet, useSend } from "./api";
 import { Advice, Console, Import, Insights } from "./features";
 import { openExternal } from "./native";
 import { LineChart } from "./chart";
-import { ACCESS, Badge, bytes, Code, Copy, day, Dialog, ENGINE, EngineMark, Err, Field, Head, Health, Load, OPS, Panel, ram, Table, vnd, when } from "./ui";
+import { ACCESS, Badge, bytes, Code, Copy, day, Dialog, ENGINE, EngineMark, Err, Field, Head, Health, Load, OPS, Panel, ram, second, Table, Tags, vnd, when } from "./ui";
 
 const KIND: Record<string, string> = { rw: "Đọc và ghi", ro: "Chỉ đọc", any: "Mọi node", node: "Broker" };
 type P = { d: Obj; id: string };
@@ -42,6 +42,7 @@ export function InstancePage() {
     {i.state === "awaiting_payment" && <div className="note"><span>Instance được tạo ngay khi hoá đơn đầu tiên được thanh toán.</span>{!isAdmin && <Link className="button" to="/hoa-don">Xem hoá đơn</Link>}</div>}
     {i.state === "suspended" && <div className="note"><span>{i.state_reason || "Tạm ngưng do quá hạn thanh toán"}. Dữ liệu vẫn được giữ.</span>{!isAdmin && <Link className="button" to="/hoa-don">Xem hoá đơn</Link>}</div>}
     {i.state === "error" && <div className="note"><span className="bad">{i.state_reason || op?.error || "Thao tác gặp lỗi"}</span>{d.can_write && <Act id={id} action="retry" label="Thử lại" />}</div>}
+    {i.tags.length > 0 && <div style={{ marginBottom: 14 }}><Tags v={i.tags} /></div>}
     <div className="tabs" role="tablist">{tabs.map(([k, l]) => <button key={k} role="tab" aria-selected={k === tab[0]} onClick={() => setSp(k ? { tab: k } : {}, { replace: true })}>{l}</button>)}</div>
     {!running && ["user", "topic", "sao-luu", "cau-hinh", "bang-lenh", "theo-doi", "chuyen-du-lieu"].includes(tab[0]) && <p className="note">Các thay đổi mở lại khi instance đang chạy.</p>}
     {tab[2]}
@@ -101,6 +102,7 @@ function Password({ id, name, can }: { id: string; name: string; can: boolean })
     {reset && <Dialog title={`Đổi mật khẩu của ${name}?`} submit="Đổi mật khẩu" busy={s.isPending} error={s.error} onClose={() => setReset(false)}
       onSubmit={() => s.mutate(["POST", `/instances/${id}/users/${name}/password`, {}], { onSuccess: () => setReset(false) })}><p>Hệ thống sinh mật khẩu mới. Ứng dụng dùng mật khẩu cũ sẽ không kết nối lại được. Với vCAS, node khởi động lại và cache bị xoá.</p></Dialog>}</span>;
 }
+export const labels = (s: string) => s.split(",").map((t) => t.trim()).filter(Boolean);
 export function CidrInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   const ip = useGet("/ip");
   return <Field label="IP được phép" hint="Mỗi dòng một IP hoặc dải CIDR. Để trống sẽ chặn mọi kết nối."><textarea rows={4} value={value} onChange={(e) => onChange(e.target.value)} placeholder="203.0.113.10" spellCheck={false} />
@@ -180,6 +182,24 @@ export function BackupTable({ pid, instance, can }: { pid: string; instance?: st
     can && b.state !== "running" && <span className="row">{b.state === "completed" && !isAdmin && <Link to={`/tao?backup=${b.id}`}>Khôi phục</Link>}{b.state === "completed" && !isAdmin && !isNative && b.objects.map((o: string) => <a key={o} href={`/api/v1/backups/${b.id}/files/${o}`} download title={o}>{b.objects.length > 1 ? o : "Tải về"}</a>)}<button className="link del" onClick={() => setDrop(b)}>Xoá</button></span>])} />
     {drop && <Dialog danger title="Xoá bản sao lưu?" submit="Xoá" busy={s.isPending} error={s.error} onClose={() => setDrop(null)} onSubmit={() => s.mutate(["DELETE", `/backups/${drop.id}`])}><p>Bản sao lưu của {drop.instance_name} lúc {when(drop.created_at)} sẽ mất vĩnh viễn.</p></Dialog>}</Load>;
 }
+/** Giờ dạng của ô datetime-local, theo múi giờ của trình duyệt. */
+const local = (t: number) => new Date(t - new Date(t).getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+function Pitr({ d, id }: P) {
+  const { instance: i, pitr: w } = d;
+  const nav = useNavigate();
+  const [ask, setAsk] = useState(false);
+  const s = useSend(() => setAsk(false));
+  const min = w && Math.ceil(Date.parse(w.from) / 1000) * 1000, max = w && Math.floor(Date.parse(w.until) / 1000) * 1000;
+  return <Panel title="Khôi phục về thời điểm bất kỳ" action={d.can_write && i.state === "running" && <button onClick={() => setAsk(true)}>{i.pitr_enabled ? "Tắt" : "Bật"}</button>}>
+    {!i.pitr_enabled ? <p>Ghi lại mọi thay đổi để dựng được một instance mới với dữ liệu tại đúng giây bạn chọn, ví dụ ngay trước khi xoá nhầm bảng.</p>
+      : !w ? <p className="muted">Đang chụp bản nền đầu tiên, dùng được sau vài phút.</p>
+      : <><p>Khôi phục được từ <b>{second(w.from)}</b> đến <b>{second(w.until)}</b>. Kho đang dùng {bytes(w.size_bytes)}.</p>
+        {d.can_write && !isAdmin && max > min && <form className="row" style={{ marginTop: 14, alignItems: "end" }} onSubmit={(e) => { e.preventDefault(); nav(`/tao?instance=${id}&at=${new Date(String(new FormData(e.currentTarget).get("at"))).toISOString()}`); }}>
+          <div style={{ width: 260 }}><Field label="Thời điểm"><input name="at" type="datetime-local" step={1} required min={local(min)} max={local(max)} defaultValue={local(max)} /></Field></div><button>Khôi phục ra instance mới</button></form>}</>}
+    {i.pitr_enabled && i.pitr_error && <p className="warn" style={{ marginTop: 10 }}>Lần ghi gần nhất gặp lỗi: {i.pitr_error}</p>}
+    {ask && <Dialog danger={i.pitr_enabled} title={i.pitr_enabled ? "Tắt khôi phục về thời điểm?" : "Bật khôi phục về thời điểm?"} submit={i.pitr_enabled ? "Tắt" : "Bật"} busy={s.isPending} error={s.error} onClose={() => setAsk(false)} onSubmit={() => s.mutate(["PUT", `/instances/${id}/pitr`, { enabled: !i.pitr_enabled }])}>
+      <p>{i.pitr_enabled ? "Toàn bộ nhật ký đã lưu bị xoá. Các bản sao lưu hằng ngày không bị ảnh hưởng." : `Dữ liệu trong ${i.backup_retention_days} ngày gần nhất được giữ, theo số ngày giữ của lịch sao lưu.`} PostgreSQL khởi động lại nên kết nối bị ngắt ngắn.</p></Dialog>}</Panel>;
+}
 function Backups({ d, id }: P) {
   const { instance: i } = d;
   const [edit, setEdit] = useState(false);
@@ -189,6 +209,7 @@ function Backups({ d, id }: P) {
   const vn = (i.backup_hour + 7) % 24;
   return <><Panel title="Lịch sao lưu" action={d.can_write && <button onClick={() => setEdit(true)}>Sửa lịch</button>}>
     <p>{i.backup_enabled ? `Sao lưu hằng ngày lúc ${vn} giờ (giờ Việt Nam), giữ ${i.backup_retention_days} ngày.` : "Sao lưu tự động đang tắt."}</p></Panel>
+    {i.engine === "postgresql" && <Pitr d={d} id={id} />}
     <Panel title="Bản sao lưu" action={d.can_write && i.state === "running" && <div className="row">{!isAdmin && <button disabled={now.isPending} onClick={() => now.mutate(["POST", `/instances/${id}/backups`, {}], { onSuccess: (r) => nav(`/tao?backup=${r.id}`) })}>Nhân bản instance</button>}<button disabled={now.isPending} onClick={() => now.mutate(["POST", `/instances/${id}/backups`, {}])}>Sao lưu ngay</button></div>}>
       <Err e={now.error} /><BackupTable pid={i.project_id} instance={id} can={d.can_write} /></Panel>
     {edit && <Dialog title="Lịch sao lưu" busy={s.isPending} error={s.error} onClose={() => setEdit(false)} onSubmit={(f) => s.mutate(["PATCH", `/instances/${id}`, { backup_enabled: f.has("on"), backup_hour: (Number(f.get("h")) + 17) % 24, backup_retention_days: Number(f.get("r")) }])}>
@@ -262,8 +283,9 @@ function Settings({ d, id }: P) {
   const s = useSend(), del = useSend(() => nav("/"));
   const [ask, setAsk] = useState(false);
   if (!d.can_write) return <p className="muted">Bạn chỉ có quyền xem instance này.</p>;
-  return <><Panel title="Thông tin chung"><form className="stack" style={{ maxWidth: 420 }} onSubmit={(e) => { e.preventDefault(); const f = new FormData(e.currentTarget); s.mutate(["PATCH", `/instances/${id}`, { name: f.get("name"), cycle_months: Number(f.get("c")), deletion_protection: f.has("p") }]); }}>
+  return <><Panel title="Thông tin chung"><form className="stack" style={{ maxWidth: 420 }} onSubmit={(e) => { e.preventDefault(); const f = new FormData(e.currentTarget); s.mutate(["PATCH", `/instances/${id}`, { name: f.get("name"), cycle_months: Number(f.get("c")), deletion_protection: f.has("p"), tags: labels(String(f.get("t"))) }]); }}>
     <Field label="Tên"><input name="name" defaultValue={i.name} required maxLength={64} /></Field>
+    <Field label="Nhãn" hint="Cách nhau bằng dấu phẩy, tối đa 10."><input name="t" defaultValue={i.tags.join(", ")} placeholder="env:prod, nhom:ban-hang" /></Field>
     <Field label="Chu kỳ thanh toán" hint="Áp dụng từ lần gia hạn kế tiếp."><select name="c" defaultValue={i.cycle_months}>{[1, 3, 6, 9, 12, 24, 36, 48, 60].map((c) => <option key={c} value={c}>{c} tháng</option>)}</select></Field>
     <label className="check"><input type="checkbox" name="p" defaultChecked={i.deletion_protection} />Chống xoá</label><Err e={s.error} />
     <div className="row"><button className="primary" disabled={s.isPending}>Lưu</button>{s.isSuccess && <span className="ok">Đã lưu</span>}</div></form></Panel>

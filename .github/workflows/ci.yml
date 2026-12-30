@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        nhom: [postgresql, mysql mariadb, redis valkey vcas, kafka, opensearch, banglenh canhbao, chuyen, suco]
+        nhom: [postgresql, mysql mariadb, redis valkey vcas, kafka, opensearch, banglenh canhbao, chuyen, suco, pitr quanly]
     services:
       meta:
         image: postgres:17-alpine
@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked -p vdb-server
+      - run: cargo build --locked -p vdb-server -p vdb-cli
       - run: sudo sysctl -w vm.max_map_count=262144
       # OpenSearch ngừng cấp shard khi đĩa đầy quá 85%.
       - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc

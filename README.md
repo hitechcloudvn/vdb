@@ -20,7 +20,10 @@ Nền tảng Cloud Database: khách tự tạo và quản lý PostgreSQL, MySQL,
 - Sao lưu theo lịch, tải về, khôi phục hoặc nhân bản thành instance mới
 - Bảng lệnh SQL và Redis trên web, danh sách phiên và truy vấn chậm, ngắt phiên, độ trễ consumer Kafka, danh sách index OpenSearch
 - Chuyển dữ liệu từ máy chủ PostgreSQL, MySQL, MariaDB bên ngoài; nâng phiên bản engine; gợi ý tối ưu
-- Cảnh báo qua webhook và Telegram, số liệu cho Prometheus
+- Khôi phục PostgreSQL về đúng giây bất kỳ
+- Khai báo instance bằng file YAML với `vdb apply`
+- Cảnh báo qua webhook, Telegram và email, số liệu cho Prometheus
+- Nhãn, chi phí theo nhóm, tải CSV
 - REST API kèm đặc tả OpenAPI tại `/api/v1/openapi.json`
 - Project nhiều thành viên với ba mức quyền, API token, nhật ký thao tác
 - Hoá đơn trả trước, gia hạn, tạm ngưng khi quá hạn, mã giảm giá

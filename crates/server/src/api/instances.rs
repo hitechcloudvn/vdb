@@ -1,5 +1,5 @@
-use super::{A, audit, cidrs};
-use crate::{Shared, auth::{Auth, Role}, billing, crypto, engines::{Cluster, import::Source}, error::*, models::*, monitor, ops, placement};
+use super::{A, audit, cidrs, more::{check_restore, tags}};
+use crate::{Shared, auth::{Auth, Role}, billing, crypto, engines::{Cluster, import::Source}, error::*, models::*, monitor, ops, pitr, placement};
 use axum::{Json, extract::{Path, Query, State}};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,8 +24,7 @@ pub(super) fn must_run(i: &Instance) -> ApiResult<()> {
 }
 
 /// Chuyển trạng thái và xếp thao tác trong cùng giao dịch.
-async fn submit(app: &A, a: &Auth, i: &Instance, kind: &str, payload: Value, to: &str) -> Res {
-    let mut tx = app.db.begin().await?;
+pub(super) async fn submit(mut tx: sqlx::Transaction<'static, sqlx::Postgres>, a: &Auth, i: &Instance, kind: &str, payload: Value, to: &str) -> Res {
     let op = ops::enqueue(&mut *tx, i.id, kind, payload.clone(), &a.actor()).await?;
     ops::set_state(&mut *tx, i.id, to, None).await?;
     audit(&mut *tx, &a.actor(), &format!("instance.{kind}"), Some(i.project_id), Some(i.id), payload).await?;
@@ -63,8 +62,16 @@ pub struct Create {
     #[serde(default = "yes")]
     backup_enabled: bool,
     restore_backup_id: Option<Uuid>,
+    restore_point: Option<RestorePoint>,
+    #[serde(default)]
+    tags: Vec<String>,
     coupon: Option<String>,
 }
+
+/// Dữ liệu của một instance PostgreSQL khác tại một thời điểm.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestorePoint { instance_id: Uuid, at: chrono::DateTime<chrono::Utc> }
 
 pub async fn create(State(app): State<Shared>, a: Auth, Path(pid): Path<Uuid>, Json(b): Json<Create>) -> Res {
     a.project(&app, pid, Role::Operator).await?;
@@ -72,6 +79,7 @@ pub async fn create(State(app): State<Shared>, a: Auth, Path(pid): Path<Uuid>, J
     names::label(&b.name).map_err(bad)?;
     params::validate(b.engine, &b.params).map_err(bad)?;
     let allowed = cidrs(&b.allowed_cidrs)?;
+    let tags = tags(&b.tags)?;
     if !info.node_counts.contains(&b.node_count) {
         return Err(bad(format!("Số node hợp lệ: {:?}", info.node_counts)));
     }
@@ -93,6 +101,15 @@ pub async fn create(State(app): State<Shared>, a: Auth, Path(pid): Path<Uuid>, J
         version = version.or(Some(bk.version));
         databases = bk.databases;
     }
+    let mut source = None;
+    if let Some(r) = &b.restore_point {
+        if b.restore_backup_id.is_some() { return Err(bad("Chỉ chọn một nguồn khôi phục")); }
+        let src = check_restore(&app, pid, r.instance_id, r.at).await?;
+        // Dữ liệu chép nguyên khối nên engine và phiên bản phải giống hệt nguồn.
+        if *src.engine != b.engine || version.as_ref().is_some_and(|v| *v != src.version) { return Err(bad(format!("Phải dùng đúng {} {}", src.engine.as_str(), src.version))); }
+        version = Some(src.version.clone());
+        source = Some(src);
+    }
     let version: String = sqlx::query_scalar("SELECT version FROM engine_versions WHERE engine = $1 AND enabled AND CASE WHEN $2::text IS NULL THEN is_default ELSE version = $2 END")
         .bind(b.engine.as_str()).bind(&version).fetch_optional(&app.db).await?.ok_or_else(|| bad("Phiên bản không được hỗ trợ"))?;
 
@@ -106,17 +123,21 @@ pub async fn create(State(app): State<Shared>, a: Auth, Path(pid): Path<Uuid>, J
     let pay_first = app.cfg.require_payment;
     let price = plan.price_vnd * i64::from(b.node_count);
     let inst: Instance = sqlx::query_as(
-        "INSERT INTO instances (id, project_id, name, engine, version, plan_id, region_id, node_count, state, params, allowed_cidrs, sys_secret, backup_enabled, price_vnd, cycle_months, restore_backup_id, period_end)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16, CASE WHEN $17 THEN NULL ELSE now() + make_interval(months => $15) END) RETURNING *")
+        "INSERT INTO instances (id, project_id, name, engine, version, plan_id, region_id, node_count, state, params, allowed_cidrs, sys_secret, backup_enabled, price_vnd, cycle_months, restore_backup_id, period_end, tags, pitr_source, pitr_time)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16, CASE WHEN $17 THEN NULL ELSE now() + make_interval(months => $15) END, $18, $19, $20) RETURNING *")
         .bind(Uuid::now_v7()).bind(pid).bind(&b.name).bind(b.engine.as_str()).bind(version).bind(&plan.id).bind(&b.region_id).bind(b.node_count)
         .bind(if pay_first { state::AWAITING_PAYMENT } else { state::PROVISIONING }).bind(sqlx::types::Json(&b.params)).bind(allowed)
-        .bind(app.vault.seal(&crypto::password())).bind(b.backup_enabled && info.backups).bind(price).bind(b.cycle_months).bind(b.restore_backup_id).bind(pay_first)
+        .bind(app.vault.seal(&crypto::password())).bind(b.backup_enabled && info.backups).bind(price).bind(b.cycle_months).bind(b.restore_backup_id).bind(pay_first).bind(tags).bind(source.as_ref().map(|s| s.id)).bind(b.restore_point.as_ref().map(|r| r.at))
         .fetch_one(&mut *tx).await?;
     for d in &databases {
         sqlx::query("INSERT INTO db_databases (instance_id, name) VALUES ($1,$2)").bind(inst.id).bind(d).execute(&mut *tx).await?;
     }
     sqlx::query("INSERT INTO db_users (instance_id, name, secret, is_primary, access, databases) VALUES ($1,$2,$3,true,'admin',$4)")
         .bind(inst.id).bind(info.default_user).bind(app.vault.seal(&crypto::password())).bind(&databases).execute(&mut *tx).await?;
+    if let Some(s) = &source {
+        // User của nguồn giữ nguyên mật khẩu để ứng dụng chuyển sang chỉ cần đổi địa chỉ.
+        sqlx::query("INSERT INTO db_users (instance_id, name, secret, access, databases) SELECT $1, name, secret, access, databases FROM db_users WHERE instance_id = $2 AND NOT is_primary").bind(inst.id).bind(s.id).execute(&mut *tx).await?;
+    }
     let percent = match b.coupon.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
         Some(c) => billing::use_coupon(&mut tx, c, &inst).await?,
         None => 0,
@@ -164,6 +185,7 @@ pub async fn get(State(app): State<Shared>, a: Auth, Path(id): Path<Uuid>) -> Re
     let host: String = sqlx::query_scalar("SELECT public_host FROM regions WHERE id = $1").bind(&i.region_id).fetch_one(&app.db).await?;
     let plan = placement::plan(&app.db, &i.plan_id).await?;
     Ok(Json(json!({"instance": i, "engine": i.engine.info(), "plan": plan, "host": host, "members": members, "endpoints": endpoints,
+        "pitr": pitr::window(&app, id).await?.map(|(from, until, size)| json!({"from": from, "until": until, "size_bytes": size})),
         "users": users, "databases": databases, "operation": op.map(|o| public_op(o, a.is_staff())), "can_write": role >= Role::Operator})))
 }
 
@@ -185,6 +207,7 @@ pub struct Update {
     backup_hour: Option<i32>,
     backup_retention_days: Option<i32>,
     cycle_months: Option<i32>,
+    tags: Option<Vec<String>>,
 }
 pub async fn update(State(app): State<Shared>, a: Auth, Path(id): Path<Uuid>, Json(b): Json<Update>) -> Res {
     let i = find(&app, &a, id, Role::Operator).await?;
@@ -196,11 +219,12 @@ pub async fn update(State(app): State<Shared>, a: Auth, Path(id): Path<Uuid>, Js
         return Err(bad("Engine này chưa hỗ trợ sao lưu"));
     }
     let allowed = b.allowed_cidrs.as_deref().map(cidrs).transpose()?;
+    let tags = b.tags.as_deref().map(tags).transpose()?;
     sqlx::query("UPDATE instances SET name = COALESCE($2, name), allowed_cidrs = COALESCE($3, allowed_cidrs), deletion_protection = COALESCE($4, deletion_protection),
-                 backup_enabled = COALESCE($5, backup_enabled), backup_hour = COALESCE($6, backup_hour), backup_retention_days = COALESCE($7, backup_retention_days), cycle_months = COALESCE($8, cycle_months) WHERE id = $1")
-        .bind(id).bind(&b.name).bind(&allowed).bind(b.deletion_protection).bind(b.backup_enabled).bind(b.backup_hour).bind(b.backup_retention_days).bind(b.cycle_months).execute(&app.db).await?;
+                 backup_enabled = COALESCE($5, backup_enabled), backup_hour = COALESCE($6, backup_hour), backup_retention_days = COALESCE($7, backup_retention_days), cycle_months = COALESCE($8, cycle_months), tags = COALESCE($9, tags) WHERE id = $1")
+        .bind(id).bind(&b.name).bind(&allowed).bind(b.deletion_protection).bind(b.backup_enabled).bind(b.backup_hour).bind(b.backup_retention_days).bind(b.cycle_months).bind(&tags).execute(&app.db).await?;
     audit(&app.db, &a.actor(), "instance.update", Some(i.project_id), Some(id), json!({"name": b.name, "allowed_cidrs": allowed, "deletion_protection": b.deletion_protection,
-        "backup_enabled": b.backup_enabled, "backup_hour": b.backup_hour, "backup_retention_days": b.backup_retention_days, "cycle_months": b.cycle_months})).await?;
+        "backup_enabled": b.backup_enabled, "backup_hour": b.backup_hour, "backup_retention_days": b.backup_retention_days, "cycle_months": b.cycle_months, "tags": tags})).await?;
     ok()
 }
 
@@ -209,7 +233,7 @@ pub async fn remove(State(app): State<Shared>, a: Auth, Path(id): Path<Uuid>) ->
     if i.deletion_protection {
         return Err(ApiError::Conflict("Instance đang bật chống xoá, hãy tắt trước".into()));
     }
-    submit(&app, &a, &i, "delete", json!({}), state::DELETING).await
+    submit(app.db.begin().await?, &a, &i, "delete", json!({}), state::DELETING).await
 }
 
 #[derive(Deserialize, Default)]
@@ -218,23 +242,23 @@ pub async fn action(State(app): State<Shared>, a: Auth, Path((id, action)): Path
     let i = find(&app, &a, id, Role::Operator).await?;
     let wrong = || ApiError::Conflict("Trạng thái hiện tại không cho phép thao tác này".into());
     match action.as_str() {
-        "restart" => { must_run(&i)?; submit(&app, &a, &i, "restart", json!({}), state::UPDATING).await }
-        "stop" => { must_run(&i)?; submit(&app, &a, &i, "stop", json!({}), state::UPDATING).await }
-        "start" if i.state == state::STOPPED => submit(&app, &a, &i, "start", json!({}), state::UPDATING).await,
+        "restart" => { must_run(&i)?; submit(app.db.begin().await?, &a, &i, "restart", json!({}), state::UPDATING).await }
+        "stop" => { must_run(&i)?; submit(app.db.begin().await?, &a, &i, "stop", json!({}), state::UPDATING).await }
+        "start" if i.state == state::STOPPED => submit(app.db.begin().await?, &a, &i, "start", json!({}), state::UPDATING).await,
         "failover" => {
             must_run(&i)?;
             let from: Option<Uuid> = sqlx::query_scalar("SELECT id FROM members WHERE instance_id = $1 AND role = 'primary'").bind(id).fetch_optional(&app.db).await?;
             let target = body.and_then(|b| b.target);
             let ready: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM members WHERE instance_id = $1 AND role = 'replica' AND state = 'ready' AND healthy AND ($2::uuid IS NULL OR id = $2))").bind(id).bind(target).fetch_one(&app.db).await?;
             let from = from.filter(|_| ready).ok_or_else(|| ApiError::Conflict("Không có replica khoẻ để chuyển sang".into()))?;
-            submit(&app, &a, &i, "failover", ops::failover_payload(from, target), state::UPDATING).await
+            submit(app.db.begin().await?, &a, &i, "failover", ops::failover_payload(from, target), state::UPDATING).await
         }
         // Chạy lại thao tác thất bại gần nhất, từ bước đầu; mọi bước đều chạy lại được.
         "retry" if i.state == state::ERROR => {
             let last: (String, Value) = sqlx::query_as("SELECT kind, payload FROM operations WHERE instance_id = $1 AND status = 'failed' AND kind NOT IN ('backup','rebuild','import') ORDER BY created_at DESC LIMIT 1")
                 .bind(id).fetch_optional(&app.db).await?.ok_or_else(wrong)?;
             let to = match last.0.as_str() { "provision" => state::PROVISIONING, "delete" => state::DELETING, _ => state::UPDATING };
-            submit(&app, &a, &i, &last.0, last.1, to).await
+            submit(app.db.begin().await?, &a, &i, &last.0, last.1, to).await
         }
         "start" | "retry" => Err(wrong()),
         _ => Err(ApiError::NotFound("thao tác")),
@@ -271,7 +295,7 @@ pub async fn change_version(State(app): State<Shared>, a: Auth, Path(id): Path<U
         return Err(bad("Chỉ nâng được lên phiên bản mới hơn đang được hỗ trợ"));
     }
     sqlx::query("UPDATE instances SET version = $2 WHERE id = $1").bind(id).bind(&b.version).execute(&app.db).await?;
-    submit(&app, &a, &i, "apply", json!({"version": b.version}), state::UPDATING).await
+    submit(app.db.begin().await?, &a, &i, "apply", json!({"version": b.version}), state::UPDATING).await
 }
 
 #[derive(Deserialize)]
@@ -317,7 +341,7 @@ pub async fn set_params(State(app): State<Shared>, a: Auth, Path(id): Path<Uuid>
     must_run(&i)?;
     params::validate(*i.engine, &b).map_err(bad)?;
     sqlx::query("UPDATE instances SET params = $2 WHERE id = $1").bind(id).bind(sqlx::types::Json(&b)).execute(&app.db).await?;
-    submit(&app, &a, &i, "apply", json!({"params": b}), state::UPDATING).await
+    submit(app.db.begin().await?, &a, &i, "apply", json!({"params": b}), state::UPDATING).await
 }
 
 #[derive(Deserialize)]

@@ -1,4 +1,5 @@
 //! `vdb`: quản lý HiTechCloud vDB từ dòng lệnh bằng API token của project.
+mod apply;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use reqwest::{Method, blocking::Client};
@@ -58,11 +59,35 @@ enum Cmd {
         /// Khôi phục từ bản sao lưu
         #[arg(long)]
         from_backup: Option<String>,
+        /// Dựng từ dữ liệu của một instance PostgreSQL khác đã bật PITR, kèm --at
+        #[arg(long, requires = "at", conflicts_with = "from_backup")]
+        from_instance: Option<String>,
+        /// Thời điểm cần khôi phục, ví dụ 2027-01-31T08:30:00+07:00
+        #[arg(long, requires = "from_instance")]
+        at: Option<String>,
+        /// Nhãn, lặp lại được
+        #[arg(long = "tag")]
+        tags: Vec<String>,
         /// Mã giảm giá
         #[arg(long)]
         coupon: Option<String>,
         #[arg(long)]
         no_wait: bool,
+    },
+    /// Tạo hoặc sửa các instance cho khớp file YAML; không bao giờ xoá
+    Apply {
+        /// File khai báo, hoặc - để đọc từ stdin
+        #[arg(short, long)]
+        file: PathBuf,
+        /// Chỉ in các thay đổi sẽ làm
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Bật hoặc tắt khôi phục về thời điểm bất kỳ (PostgreSQL)
+    Pitr {
+        instance: String,
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
     },
     /// Xoá instance và toàn bộ dữ liệu
     Delete {
@@ -414,16 +439,29 @@ fn run(cli: Cli) -> Result<()> {
                 println!("{}  {} {}  {}", s(i, "name"), s(i, "engine"), s(i, "version"), s(i, "state"));
                 println!("ID: {}\nGói: {}, {} node, {} đ/tháng", s(i, "id"), s(i, "plan_id"), i["node_count"], i["price_vnd"]);
                 println!("IP được phép: {}", rows(&i["allowed_cidrs"], &|c| vec![t(c)]).concat().join(", "));
+                if v["pitr"].is_object() { println!("Khôi phục được từ {} đến {}", s(&v["pitr"], "from"), s(&v["pitr"], "until")); }
                 for e in v["endpoints"].as_array().into_iter().flatten() { println!("{:<5} {}:{}", s(e, "kind"), s(v, "host"), e["public_port"]); }
                 println!();
                 table(&["USER", "QUYỀN", "DATABASE"], rows(&v["users"], &|u| vec![t(&u["name"]), t(&u["access"]), rows(&u["databases"], &|d| vec![t(d)]).concat().join(", ")]));
             })
         }
-        Cmd::Create { name, engine, plan, region, version, nodes, cycle, allow, params, from_backup, coupon, no_wait } => {
+        Cmd::Create { name, engine, plan, region, version, nodes, cycle, allow, params, from_backup, from_instance, at, tags, coupon, no_wait } => {
+            let point = from_instance.map(|i| Ok::<_, anyhow::Error>(json!({"instance_id": a.find(&i)?, "at": at}))).transpose()?;
             let r = a.post(&format!("/projects/{}/instances", a.project), json!({"name": name, "engine": engine, "plan_id": plan, "region_id": region, "version": version, "node_count": nodes,
-                "cycle_months": cycle, "allowed_cidrs": allow, "params": params.into_iter().collect::<BTreeMap<_, _>>(), "restore_backup_id": from_backup, "coupon": coupon}))?;
+                "cycle_months": cycle, "allowed_cidrs": allow, "params": params.into_iter().collect::<BTreeMap<_, _>>(), "restore_backup_id": from_backup, "restore_point": point, "tags": tags, "coupon": coupon}))?;
             if !no_wait { a.wait(s(&r, "id"))?; }
             show(&r, &|r| println!("{}", s(r, "id")))
+        }
+        Cmd::Apply { file, dry_run } => {
+            let mut text = String::new();
+            if file.as_os_str() == "-" { std::io::stdin().read_to_string(&mut text)?; } else { text = fs::read_to_string(&file).with_context(|| format!("không đọc được {}", file.display()))?; }
+            apply::apply(&a, &text, dry_run)
+        }
+        Cmd::Pitr { instance, state } => {
+            let id = a.find(&instance)?;
+            a.call(Method::PUT, &format!("/instances/{id}/pitr"), Some(json!({"enabled": state == "on"})))?;
+            a.wait(&id)?;
+            done()
         }
         Cmd::Delete { instance, confirm: c } => {
             let id = a.find(&instance)?;

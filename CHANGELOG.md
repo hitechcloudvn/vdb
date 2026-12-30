@@ -1,5 +1,14 @@
 # Thay đổi
 
+## 0.3.0
+
+- Khôi phục PostgreSQL về thời điểm bất kỳ (PITR): dựng instance mới với dữ liệu tại đúng giây đã chọn
+- Email: thư mời thành viên, hoá đơn mới, nhắc hạn trả, kênh cảnh báo qua email
+- `vdb apply -f`: khai báo instance bằng file YAML, xem trước bằng `--dry-run`
+- Nhãn cho instance, lọc theo nhãn, trang chi phí theo engine, nhãn và tháng
+- Tải hoá đơn và nhật ký dạng CSV
+- Thông báo bảo trì do quản trị đăng, hiện ở đầu portal
+
 ## 0.2.0
 
 Bản đầu tiên được phát hành.

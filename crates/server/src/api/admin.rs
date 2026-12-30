@@ -1,6 +1,6 @@
 use super::audit;
 use crate::{Shared, auth::{Staff, StaffAdmin}, billing, crypto, docker::Host, error::*, models::*};
-use axum::{Json, Router, extract::{Path, State}, http::HeaderMap, routing::{get, post, put}};
+use axum::{Json, Router, extract::{Path, State}, http::HeaderMap, routing::{delete, get, post, put}};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -34,6 +34,8 @@ pub fn router() -> Router<Shared> {
         .route("/billing/paid", post(billing_webhook))
         .route("/coupons", get(coupons))
         .route("/coupons/{code}", put(save_coupon))
+        .route("/announcements", get(super::more::all_announcements).post(super::more::announce))
+        .route("/announcements/{id}", delete(super::more::unannounce))
         .route("/audit", get(audit_log))
 }
 

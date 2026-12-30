@@ -26,6 +26,7 @@ pub async fn run(app: Shared) -> Result<()> {
             if let Err(e) = check_instances(&app, n.is_multiple_of(6), n.is_multiple_of(30)).await { tracing::error!("giám sát instance: {e:#}"); }
             if n.is_multiple_of(6) {
                 if let Err(e) = billing::tick(&app).await { tracing::error!("billing: {e:#}"); }
+                if let Err(e) = crate::mail::invoices(&app).await { tracing::error!("thư hoá đơn: {e:#}"); }
                 if let Err(e) = backups(&app).await { tracing::error!("lịch sao lưu: {e:#}"); }
                 if let Err(e) = crate::alerts::tick(&app).await { tracing::error!("cảnh báo: {e:#}"); }
                 if let Err(e) = cleanup(&app).await { tracing::error!("dọn dẹp: {e:#}"); }

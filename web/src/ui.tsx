@@ -4,6 +4,7 @@ import type { ApiError, Obj } from "./api";
 
 export const vnd = (n: number) => n.toLocaleString("vi-VN") + " đ";
 export const when = (s?: string | null) => s ? new Date(s).toLocaleString("vi-VN", { dateStyle: "short", timeStyle: "short" }) : "–";
+export const second = (s: string) => new Date(s).toLocaleString("vi-VN", { dateStyle: "short", timeStyle: "medium" });
 export const day = (s?: string | null) => s ? new Date(s).toLocaleDateString("vi-VN") : "–";
 export const ram = (mb: number) => mb >= 1024 ? `${(mb / 1024).toLocaleString("vi-VN", { maximumFractionDigits: 1 })} GB` : `${mb} MB`;
 export const bytes = (n: number) => {
@@ -45,6 +46,8 @@ export function Table({ cols, rows, empty }: { cols: string[]; rows: ReactNode[]
   return <div className="scroll"><table><thead><tr>{cols.map((c) => <th key={c}>{c}</th>)}</tr></thead>
     <tbody>{rows.map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j} data-l={cols[j]}>{c}</td>)}</tr>)}</tbody></table></div>;
 }
+
+export const Tags = ({ v }: { v: string[] }) => v.length ? <span className="tags">{v.map((t) => <span key={t}>{t}</span>)}</span> : null;
 
 export function Copy({ text }: { text: string }) {
   const [done, set] = useState(false);

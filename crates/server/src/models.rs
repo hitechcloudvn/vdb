@@ -48,6 +48,11 @@ pub struct Instance {
     pub cycle_months: i32,
     pub period_end: Option<DateTime<Utc>>,
     pub restore_backup_id: Option<Uuid>,
+    pub tags: Vec<String>,
+    pub pitr_enabled: bool,
+    pub pitr_error: Option<String>,
+    pub pitr_source: Option<Uuid>,
+    pub pitr_time: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
 }
 

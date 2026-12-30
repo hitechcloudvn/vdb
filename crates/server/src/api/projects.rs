@@ -55,7 +55,17 @@ pub async fn invite(State(app): State<Shared>, a: Auth, Path(pid): Path<Uuid>, J
     if member {
         return Err(ApiError::Conflict("Người này đã ở trong project".into()));
     }
+    let today: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE actor = $1 AND action = 'member.invite' AND at > now() - interval '1 day'").bind(a.actor()).fetch_one(&app.db).await?;
+    if today >= 50 {
+        return Err(ApiError::Conflict("Mỗi tài khoản mời tối đa 50 lần một ngày".into()));
+    }
+    let (name, known): (String, bool) = sqlx::query_as("SELECT name, EXISTS (SELECT 1 FROM project_invites WHERE project_id = $1 AND email = $2) FROM projects WHERE id = $1").bind(pid).bind(&email).fetch_one(&app.db).await?;
     sqlx::query("INSERT INTO project_invites (project_id, email, role) VALUES ($1,$2,$3) ON CONFLICT (project_id, email) DO UPDATE SET role = $3").bind(pid).bind(&email).bind(&b.role).execute(&app.db).await?;
+    // Đổi quyền của lời mời đang chờ thì không gửi lại thư.
+    if !known {
+        crate::mail::queue(&app, &app.db, &email, &format!("Lời mời vào project {name}"), &format!(
+            "{} mời bạn tham gia project {name} trên HiTechCloud vDB.\n\nĐăng nhập bằng đúng email này để vào project: {}\n\nNếu không quen người mời, bạn có thể bỏ qua thư này.", a.user.email, app.cfg.public_url)).await?;
+    }
     audit(&app.db, &a.actor(), "member.invite", Some(pid), None, json!({"email": email, "role": b.role})).await?;
     Ok(Json(json!({"ok": true})))
 }

@@ -503,11 +503,11 @@ def t_canhbao(api, pid):
     rule = api("POST", al + "/rules", {"metric": "memory", "threshold": 0, "for_minutes": 1, "instance_id": i.id})["id"]
     api("POST", al + "/rules", {"metric": "bay-ba"}, expect=400)
     end = time.time() + 260
-    while not got:
+    # Project có thể có quy tắc khác đang báo cho instance khác.
+    while not (mine := [m for m in (json.loads(g[1]) for g in got) if m["instance_id"] == i.id]):
         assert time.time() < end, api("GET", al)
         time.sleep(2)
-    m = json.loads(got[0][1])
-    assert m["event"] == "alert.opened" and m["instance_id"] == i.id and "RAM" in m["text"], m
+    assert mine[0]["event"] == "alert.opened" and "RAM" in mine[0]["text"], mine
     text = api.op.open(urllib.request.Request(f"{BASE}/api/v1/projects/{pid}/metrics", headers={"X-VDB-Realm": "client"})).read().decode()
     assert f'vdb_up{{instance_name="{i.info()["instance"]["name"]}",engine="valkey",node="0",role="primary"}} 1' in text, text
     assert "vdb_memory_bytes{" in text
@@ -559,6 +559,165 @@ def t_thanhtoan(api, pid):
     api("PUT", f"/instances/{i.id}/plan", {"plan_id": "valkey-standard"})
     i.wait()
     assert inv("change")["subtotal_vnd"] > 0 and "con-day" in kv("GET a")
+    i.delete()
+
+
+def mailbox(port, got):
+    """Máy chủ SMTP tối giản, giữ lại người nhận và nội dung thư."""
+    import socketserver
+    class H(socketserver.StreamRequestHandler):
+        def handle(self):
+            say = lambda t: self.wfile.write(t.encode() + b"\r\n")
+            to = []
+            say("220 thu")
+            while line := self.rfile.readline().decode().strip():
+                c = line.upper()
+                if c.startswith("DATA"):
+                    say("354 ok")
+                    raw = b""
+                    while (x := self.rfile.readline()) != b".\r\n": raw += x
+                    got.append((to, raw))
+                    to = []
+                elif c.startswith("RCPT"): to.append(line[line.index("<") + 1:-1])
+                elif c.startswith("QUIT"): say("221 bye"); return
+                say("250 ok")
+    socketserver.ThreadingTCPServer.allow_reuse_address = True
+    s = socketserver.ThreadingTCPServer(("127.0.0.1", port), H)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    return s
+
+
+def t_quanly(api, pid):
+    """Email, nhãn, chi phí, CSV, thông báo, `vdb apply`. Cần VDB_SMTP_URL trỏ tới 127.0.0.1:2525."""
+    import email, email.policy
+    got = []
+    srv = mailbox(2525, got)
+    def mail(to, word, timeout=100):
+        end = time.time() + timeout
+        while time.time() < end:
+            for rcpt, raw in list(got):
+                m = email.message_from_bytes(raw, policy=email.policy.default)
+                if to in rcpt and word in m["subject"]: return m["subject"], m.get_content()
+            time.sleep(1)
+        raise AssertionError(f"không thấy thư {word} tới {to}: {[(r, email.message_from_bytes(x, policy=email.policy.default)['subject']) for r, x in got]}")
+    new = f"moi{time.time_ns()}@example.com"
+    api("POST", f"/projects/{pid}/members", {"email": new, "role": "viewer"})
+    subject, body = mail(new, "Lời mời", 30)
+    assert "khach@example.com" in body and BASE in body, body
+    api("POST", f"/projects/{pid}/members", {"email": new, "role": "operator"})
+    api("DELETE", f"/projects/{pid}/members/{new}")
+    al = f"/projects/{pid}/alerts/channels"
+    api("POST", al, {"kind": "email", "name": "la", "email": "nguoila@example.com"}, expect=400)
+    ch = api("POST", al, {"kind": "email", "name": "thu", "email": "Khach@example.com"})["id"]
+    api("POST", f"{al}/{ch}/test", {})
+    mail("khach@example.com", "[vDB]", 30)
+    api("DELETE", f"{al}/{ch}")
+
+    admin = Api("staff", "admin@example.com")
+    now = lambda d: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + d))
+    title = f"Bảo trì {time.time_ns()}"
+    api("POST", "/admin/announcements", {"level": "info", "title": title, "ends_at": now(3600)}, expect=403)
+    admin("POST", "/admin/announcements", {"level": "info", "title": title, "ends_at": now(-60)}, expect=400)
+    a = admin("POST", "/admin/announcements", {"level": "warning", "title": title, "ends_at": now(3600)})["id"]
+    b = admin("POST", "/admin/announcements", {"level": "info", "title": title + " sau", "starts_at": now(3600), "ends_at": now(7200)})["id"]
+    shown = [x["title"] for x in api("GET", "/announcements")]
+    assert title in shown and title + " sau" not in shown, shown
+    for x in (a, b): admin("DELETE", f"/admin/announcements/{x}")
+
+    # Khai báo bằng file: tạo, chạy lại không đổi gì, sửa một phần.
+    token = api("POST", f"/projects/{pid}/tokens", {"name": "e2e", "role": "operator", "days": 1})
+    name, f = f"e2e-apply-{time.time_ns() % 10**9}", f"{TMP}/vdb.yaml"
+    env = {**os.environ, "VDB_SERVER": BASE, "VDB_TOKEN": token["token"]}
+    def apply(doc, *args, ok=True):
+        with open(f, "w") as o: json.dump({"instances": [{"name": name, "engine": "valkey", "plan": "valkey-starter", "region": "HCM-01", **doc}]}, o)
+        r = subprocess.run(["target/debug/vdb", "apply", "-f", f, *args], env=env, capture_output=True, text=True, timeout=300)
+        assert (r.returncode == 0) == ok, r.stdout + r.stderr
+        return r.stdout + r.stderr
+    want = {"tags": ["Env:Prod", "nhom:ban-hang"], "allow": ["127.0.0.1"], "params": {"maxmemory-policy": "allkeys-lru"}}
+    assert "tạo" in apply(want, "--dry-run") and name not in [i["name"] for i in api("GET", f"/projects/{pid}/instances")]
+    apply(want)
+    assert "Không có gì thay đổi" in apply(want)
+    i = next(i for i in api("GET", f"/projects/{pid}/instances") if i["name"] == name)
+    assert i["tags"] == ["env:prod", "nhom:ban-hang"] and i["params"]["maxmemory-policy"] == "allkeys-lru", i
+    out = apply({**want, "nodes": 2, "tags": ["env:thu"], "backup": {"keep_days": 3}})
+    assert "node" in out and "nhãn" in out, out
+    d = api("GET", f"/instances/{i['id']}")
+    assert d["instance"]["node_count"] == 2 and d["instance"]["tags"] == ["env:thu"] and d["instance"]["backup_retention_days"] == 3, d["instance"]
+    apply({**want, "engine": "redis", "plan": "redis-starter"}, ok=False)
+    apply({**want, "sai": 1}, ok=False)
+
+    c = api("GET", f"/projects/{pid}/costs")
+    row = next(x for x in c["by_instance"] if x["name"] == name)
+    assert c["by_tag"]["env:thu"] >= row["price_vnd"] > 0 and len(c["paid_by_month"]) == 12, c
+    inv = next(v for v in api("GET", f"/projects/{pid}/invoices") if v["instance_id"] == i["id"])
+    _, body = mail("khach@example.com", f"VDB-{inv['number']}")
+    assert "716.940 đ" in body or " đ" in body, body
+    api("PATCH", f"/instances/{i['id']}", {"name": "=1+1"})
+    raw = lambda p: api.op.open(urllib.request.Request(f"{BASE}/api/v1/projects/{pid}/{p}", headers={"X-VDB-Realm": "client"})).read().decode("utf-8-sig")
+    assert f"VDB-{inv['number']}," in raw("invoices.csv") and ",'=1+1," in raw("audit.csv")
+    api("DELETE", f"/projects/{pid}/tokens/{token['id']}")
+    api("DELETE", f"/instances/{i['id']}")
+    srv.shutdown()
+
+
+def t_pitr(api, pid):
+    """Khôi phục PostgreSQL về thời điểm, kể cả sau khi đổi node chính."""
+    i = Inst(api, pid, "postgresql", node_count=2, allowed_cidrs=["127.0.0.1"])
+    v = Inst(api, pid, "valkey")
+    api("PUT", f"/instances/{v.id}/pitr", {"enabled": True}, expect=400)
+    v.delete()
+    console(i, "CREATE TABLE t (id int primary key, luc timestamptz DEFAULT clock_timestamp())")
+    api("POST", f"/instances/{i.id}/users", {"name": "bao_cao", "access": "readonly", "databases": ["defaultdb"]})
+    api("PUT", f"/instances/{i.id}/pitr", {"enabled": True})
+    i.wait()
+    one = lambda x, sql: console(x, sql)["results"][0]["rows"]
+    window = lambda: i.info()["pitr"]
+    import datetime
+    ts = lambda s: datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    def until(what, ok, timeout=300):
+        end = time.time() + timeout
+        while not ok():
+            assert time.time() < end, f"chờ {what}: {window()} {i.info()['instance'].get('pitr_error')}"
+            time.sleep(2)
+    until("bản nền", window)
+    i.wait()
+    # Đủ dữ liệu để WAL trải qua nhiều file.
+    console(i, "INSERT INTO t(id) SELECT generate_series(1, 200000)")
+    time.sleep(2)
+    first = ts(one(i, "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')")[0][0])
+    time.sleep(2)
+    console(i, "DELETE FROM t")
+    i.act("failover")
+    api("DELETE", f"/instances/{i.id}/users/bao_cao")
+    api("POST", f"/instances/{i.id}/databases", {"name": "moi"})
+    console(i, "INSERT INTO t(id) VALUES (7)")
+    time.sleep(2)
+    second = ts(one(i, "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')")[0][0])
+    time.sleep(2)
+    console(i, "DROP TABLE t")
+    until("WAL tới mốc", lambda: ts(window()["until"]) > second)
+    point = lambda at, **kw: {"restore_point": {"instance_id": i.id, "at": at.isoformat()}, **kw}
+    base = {"name": "x", "engine": "postgresql", "region_id": "HCM-01", "plan_id": "postgresql-starter"}
+    api("POST", f"/projects/{pid}/instances", {**base, **point(second + datetime.timedelta(days=1))}, expect=400)
+    api("POST", f"/projects/{pid}/instances", {**base, **point(ts("2020-01-01T00:00:00Z"))}, expect=400)
+    other = Api("client", "nguoila@example.com")
+    api_pid = other("GET", "/me")["projects"][0]["id"]
+    other("POST", f"/projects/{api_pid}/instances", {**base, **point(second)}, expect=404)
+    a = Inst(api, pid, "postgresql", **point(first, node_count=2))
+    assert one(a, "SELECT count(*), pg_is_in_recovery() FROM t") == [["200000", "f"]]
+    d = a.info()
+    assert d["databases"] == ["defaultdb"] and [u["name"] for u in d["users"]] == ["vdbadmin"], d
+    assert a.pw("vdbadmin") != i.pw("vdbadmin")
+    run = lambda x, sql, ok=True: client("postgres:17-alpine", f'psql -X -v ON_ERROR_STOP=1 "host=localhost port={x.port()} user=vdbadmin dbname=defaultdb sslmode=verify-full sslrootcert=/ca/ca.pem connect_timeout=8" -Atc "$SQL"', ok, PGPASSWORD=x.pw("vdbadmin"), SQL=sql)
+    run(a, "ALTER TABLE t ADD c int; INSERT INTO t VALUES (-1); CREATE TABLE t2 (x int)")
+    # User đã xoá ở nguồn vẫn có trong dữ liệu cũ nhưng không đăng nhập được.
+    assert run(a, "SELECT rolcanlogin FROM pg_roles WHERE rolname = 'bao_cao'") == "f"
+    b = Inst(api, pid, "postgresql", **point(second))
+    assert one(b, "SELECT id FROM t") == [["7"]] and b.info()["databases"] == ["defaultdb", "moi"]
+    a.delete(); b.delete()
+    api("PUT", f"/instances/{i.id}/pitr", {"enabled": False})
+    i.wait()
+    until("dọn kho", lambda: not window())
     i.delete()
 
 

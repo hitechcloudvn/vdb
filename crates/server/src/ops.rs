@@ -1,5 +1,5 @@
 //! Hàng đợi thao tác bền vững: mỗi thao tác chạy lại được từ đầu nếu tiến trình chết giữa chừng.
-use crate::{App, Shared, billing, engines::{Cluster, import::Source, restore_path}, models::*, placement};
+use crate::{App, Shared, billing, pitr, engines::{Cluster, import::Source, restore_path}, models::*, placement};
 use anyhow::{Context, Result, bail};
 use futures_util::{StreamExt, TryStreamExt, future::try_join_all};
 use object_store::{ObjectStoreExt, buffered::BufWriter, path::Path as ObjPath};
@@ -91,7 +91,7 @@ async fn finish(app: &App, op: &Operation, result: Result<()>) -> Result<()> {
     Ok(())
 }
 
-async fn step(app: &App, op: &Operation, text: &str) -> Result<()> {
+pub async fn step(app: &App, op: &Operation, text: &str) -> Result<()> {
     sqlx::query("UPDATE operations SET step = $2 WHERE id = $1").bind(op.id).bind(text).execute(&app.db).await?;
     Ok(())
 }
@@ -162,6 +162,10 @@ async fn execute(app: &App, op: &Operation) -> Result<()> {
             set_state(&app.db, id, state::RUNNING, None).await?;
         }
         "rebuild" => rebuild_replicas(app, op).await?,
+        "backup" if op.payload["pitr"] == true => {
+            step(app, op, "Chụp bản nền để khôi phục về thời điểm").await?;
+            pitr::base(app, op).await?;
+        }
         "backup" => backup(app, op).await?,
         "import" => {
             let sealed = op.payload["source"].as_str().context("thiếu thông tin nguồn")?;
@@ -194,11 +198,18 @@ async fn build(app: &App, op: &Operation) -> Result<()> {
         }
         return Ok(());
     }
-    let p = c.primary()?;
-    if p.state != "ready" {
-        step(app, op, "Khởi tạo node chính").await?;
-        c.recreate(p).await?;
-        c.wait_ready(p).await?;
+    if c.primary()?.state != "ready" {
+        let p = c.primary()?;
+        let c = if c.inst.pitr_source.is_some() {
+            pitr::restore(app, &c, p, op).await?;
+            placement::load(app, op.instance_id).await?
+        } else {
+            step(app, op, "Khởi tạo node chính").await?;
+            c.recreate(p).await?;
+            c.wait_ready(p).await?;
+            c
+        };
+        let p = c.primary()?;
         step(app, op, "Tạo database và tài khoản").await?;
         c.bootstrap_primary(p).await?;
         if let Some(b) = c.inst.restore_backup_id {

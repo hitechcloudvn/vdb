@@ -31,6 +31,9 @@ pub struct Config {
     pub trust_proxy: bool,
     /// Cho webhook và chuyển dữ liệu gọi tới địa chỉ nội bộ, webhook dùng http; chỉ để phát triển.
     pub allow_private_targets: bool,
+    /// `smtps://user:mật-khẩu@máy-chủ:465`; trống thì không gửi email.
+    pub smtp_url: Option<String>,
+    pub mail_from: String,
     pub dev_login: bool,
     pub oidc: Option<Oidc>,
 }
@@ -125,6 +128,8 @@ impl Config {
             app_origins: list("VDB_APP_ORIGINS", "tauri://localhost,http://tauri.localhost,https://tauri.localhost,https://vdb-app.localhost"),
             trust_proxy: flag("VDB_TRUST_PROXY", false)?,
             allow_private_targets: flag("VDB_ALLOW_PRIVATE_TARGETS", false)?,
+            smtp_url: var("VDB_SMTP_URL"),
+            mail_from: or("VDB_MAIL_FROM", "HiTechCloud vDB <no-reply@hitechcloud.vn>"),
             dev_login,
             oidc,
         })

@@ -3,10 +3,33 @@ use super::*;
 const UID: u64 = 999;
 const DATA: &str = "/var/lib/postgresql/data";
 
+/// WAL chờ gom lên kho và dữ liệu dùng để khôi phục về thời điểm, đều nằm trong volume nhưng ngoài PGDATA.
+pub const WAL: &str = "/var/lib/postgresql/data/vdb-wal";
+pub const SEED: &str = "/var/lib/postgresql/data/vdb-seed";
+
 // Volume rỗng của replica được nạp bằng pg_basebackup trước khi chạy postgres.
 const START: &str = r#"#!/bin/bash
 set -eo pipefail
 export PGPASSFILE=/vdb/pgpass
+VOL=$(dirname "$PGDATA")
+if [ "$VDB_ARCHIVE" = 1 ]; then install -d -o postgres -g postgres -m 700 "$VOL/vdb-wal"; else rm -rf "$VOL/vdb-wal"; fi
+# Khôi phục về thời điểm: chờ máy điều phối chép đủ bản nền và WAL. Giải nén ra chỗ khác rồi mới đổi tên.
+SEED="$VOL/vdb-seed"
+if [ -n "$VDB_TARGET" ] && [ ! -s "$PGDATA/PG_VERSION" ]; then
+  until [ -e "$SEED/ready" ]; do sleep 1; done
+  chown postgres "$VOL"
+  rm -rf "$SEED/pgdata" "$PGDATA"
+  install -d -o postgres -g postgres -m 700 "$SEED/pgdata"
+  gosu postgres tar -xzf "$SEED/base.tar.gz" -C "$SEED/pgdata"
+  gosu postgres touch "$SEED/pgdata/recovery.signal"
+  mv "$SEED/pgdata" "$PGDATA"
+  rm -f "$SEED/base.tar.gz"
+fi
+REPLAY=()
+if [ -e "$PGDATA/recovery.signal" ]; then
+  echo x >> "$SEED/attempts"
+  REPLAY=(-c "restore_command=gunzip -c $SEED/wal/%f.gz > %p" -c "recovery_target_time=$VDB_TARGET" -c recovery_target_action=promote -c hot_standby=off)
+fi
 if [ "$VDB_ROLE" = replica ] && [ ! -s "$PGDATA/PG_VERSION" ]; then
   rm -rf "$PGDATA"
   install -d -o postgres -g postgres -m 700 "$PGDATA"
@@ -17,7 +40,7 @@ fi
 for f in /usr/share/postgresql/*/extension/vector.control; do
   [ ! -f "$f" ] || grep -q '^trusted' "$f" || printf '\ntrusted = true\n' >> "$f"
 done
-exec docker-entrypoint.sh postgres -c config_file=/vdb/postgresql.conf -c hba_file=/vdb/pg_hba.conf
+exec docker-entrypoint.sh postgres -c config_file=/vdb/postgresql.conf -c hba_file=/vdb/pg_hba.conf "${REPLAY[@]}"
 "#;
 
 pub fn spec(c: &Cluster, m: &Member) -> Result<ContainerSpec> {
@@ -33,6 +56,9 @@ pub fn spec(c: &Cluster, m: &Member) -> Result<ContainerSpec> {
          shared_preload_libraries = 'pg_stat_statements'\npg_stat_statements.track_utility = off\n",
         ram / 4, ram * 3 / 4, max_connections(c, m),
     );
+    if c.inst.pitr_enabled {
+        conf += &format!("archive_mode = always\narchive_command = 'cp %p {WAL}/%f.tmp && sync {WAL}/%f.tmp && mv {WAL}/%f.tmp {WAL}/%f'\n");
+    }
     for k in ["work_mem", "maintenance_work_mem", "statement_timeout", "idle_in_transaction_session_timeout", "log_min_duration_statement", "autovacuum"] {
         if let Some(v) = c.param(k) {
             conf += &format!("{k} = {v}\n");
@@ -46,6 +72,12 @@ pub fn spec(c: &Cluster, m: &Member) -> Result<ContainerSpec> {
         "POSTGRES_INITDB_ARGS=--data-checksums --locale-provider=icu --icu-locale=und --encoding=UTF8".into(),
         format!("VDB_ROLE={}", m.role),
     ];
+    if c.inst.pitr_enabled {
+        s.env.push("VDB_ARCHIVE=1".into());
+    }
+    if let Some(t) = c.inst.pitr_time.filter(|_| m.role == "primary" && m.state == "pending") {
+        s.env.push(format!("VDB_TARGET={}", t.to_rfc3339()));
+    }
     if m.role == "replica" {
         let p = c.primary()?;
         s.env.push(format!(
@@ -68,7 +100,12 @@ pub fn spec(c: &Cluster, m: &Member) -> Result<ContainerSpec> {
     Ok(s)
 }
 
-pub(super) async fn sql(c: &Cluster, m: &Member, db: &str, sql: &str) -> Result<String> {
+/// Bản nền dạng tar.gz in ra stdout, đi qua kết nối sao chép nên không cần quyền đọc file.
+pub fn base_backup() -> Vec<String> {
+    sh("export PGPASSFILE=/vdb/pgpass; exec gosu postgres pg_basebackup -d 'host=127.0.0.1 user=vdb_repl sslmode=require' -D - -Ft -Z1 -X none --checkpoint=fast")
+}
+
+pub async fn sql(c: &Cluster, m: &Member, db: &str, sql: &str) -> Result<String> {
     c.sh(m, r#"printf '%s' "$VDB_SQL" | gosu postgres psql -X -q -At -v ON_ERROR_STOP=1 -d "$VDB_DB""#, &[("VDB_SQL", sql), ("VDB_DB", db)]).await
 }
 

@@ -11,8 +11,10 @@ mod error;
 mod gateway;
 mod limit;
 mod models;
+mod mail;
 mod monitor;
 mod ops;
+mod pitr;
 mod placement;
 
 use anyhow::{Context, Result};
@@ -28,6 +30,7 @@ pub struct App {
     pub store_prefix: ObjPath,
     pub http: reqwest::Client,
     pub limiter: limit::Limiter,
+    pub smtp: Option<mail::Smtp>,
 }
 pub type Shared = Arc<App>;
 
@@ -53,6 +56,7 @@ async fn main() -> Result<()> {
         db, vault, ca, store: Arc::from(store), store_prefix,
         http: reqwest::Client::builder().timeout(std::time::Duration::from_secs(15)).build()?,
         limiter: Default::default(),
+        smtp: mail::connect(&cfg)?,
         cfg,
     });
 
@@ -62,6 +66,8 @@ async fn main() -> Result<()> {
             tasks.spawn(ops::run(app.clone()));
         }
         tasks.spawn(monitor::run(app.clone()));
+        tasks.spawn(pitr::run(app.clone()));
+        tasks.spawn(mail::run(app.clone()));
     }
     if app.cfg.run_gateway {
         tasks.spawn(gateway::run(app.clone()));

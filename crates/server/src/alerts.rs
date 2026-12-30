@@ -1,4 +1,4 @@
-//! Đánh giá quy tắc cảnh báo và gửi thông báo qua webhook hoặc Telegram.
+//! Đánh giá quy tắc cảnh báo và gửi thông báo qua webhook, Telegram hoặc email.
 use crate::{App, error::*};
 use anyhow::{Context, Result, bail};
 use hmac::{Hmac, KeyInit, Mac};
@@ -123,6 +123,12 @@ pub fn check_url(app: &App, url: &str) -> ApiResult<url::Url> {
 
 pub async fn send(app: &App, kind: &str, t: &Value, body: &Value) -> Result<()> {
     let s = |k: &str| t[k].as_str().unwrap_or_default();
+    if kind == "email" {
+        let text = body["text"].as_str().unwrap_or_default();
+        let link = body["instance_id"].as_str().map(|i| format!("{}/i/{i}\n\n", app.cfg.public_url)).unwrap_or_default();
+        crate::mail::queue(app, &app.db, s("email"), &format!("[vDB] {text}"), &format!("{text}\n\n{link}HiTechCloud vDB")).await?;
+        return Ok(());
+    }
     if kind == "telegram" {
         let r = app.http.post(format!("https://api.telegram.org/bot{}/sendMessage", s("token"))).json(&json!({"chat_id": s("chat_id"), "text": format!("HiTechCloud vDB\n{}", body["text"].as_str().unwrap_or_default())}))
             .send().await.map_err(|e| e.without_url()).context("không gọi được Telegram")?;
