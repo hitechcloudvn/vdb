@@ -2,7 +2,7 @@
 use crate::{config::Config, models::Node};
 use anyhow::{Context, Result, anyhow, bail};
 use bollard::{
-    API_DEFAULT_VERSION, Docker,
+    ClientVersion, Docker,
     container::LogOutput,
     errors::Error as DockerError,
     exec::{CreateExecOptions, StartExecOptions, StartExecResults},
@@ -15,6 +15,9 @@ use std::{collections::HashMap, path::Path, time::Duration};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 pub const NETWORK: &str = "vdb";
+
+/// Bản cũ nhất mà Docker 25 tới nay đều nhận; dùng bản mặc định của thư viện sẽ đòi Docker mới nhất.
+const API: &ClientVersion = &ClientVersion { major_version: 1, minor_version: 44 };
 
 #[derive(Clone)]
 pub struct Host {
@@ -80,11 +83,11 @@ fn archive(files: &[FileSpec]) -> Result<Bytes> {
 impl Host {
     pub fn connect(node: &Node, cfg: &Config) -> Result<Self> {
         let docker = if let Some(sock) = node.endpoint.strip_prefix("unix://") {
-            Docker::connect_with_unix(sock, 600, API_DEFAULT_VERSION)?
+            Docker::connect_with_unix(sock, 600, API)?
         } else if node.endpoint.starts_with("tcp://") {
             // Docker API qua mạng tương đương quyền root, nên luôn bắt buộc mTLS.
             let d = Path::new(&cfg.node_certs_dir).join(&node.name);
-            Docker::connect_with_ssl(&node.endpoint, &d.join("key.pem"), &d.join("cert.pem"), &d.join("ca.pem"), 600, API_DEFAULT_VERSION)
+            Docker::connect_with_ssl(&node.endpoint, &d.join("key.pem"), &d.join("cert.pem"), &d.join("ca.pem"), 600, API)
                 .with_context(|| format!("đọc chứng thư node tại {}", d.display()))?
         } else {
             bail!("endpoint node phải là unix:// hoặc tcp://");

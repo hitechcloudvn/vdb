@@ -34,7 +34,7 @@ Tạo hai ứng dụng OIDC trên IAM, một cho khách và một cho nhân viê
 
 ## Thêm node
 
-Mỗi node là một máy Linux có Docker, mở API qua mTLS. Quyền vào Docker API tương đương root nên chỉ cho máy điều phối kết nối tới.
+Mỗi node là một máy Linux có Docker 25 trở lên, mở API qua mTLS. Quyền vào Docker API tương đương root nên chỉ cho máy điều phối kết nối tới.
 
 1. Tạo CA và chứng thư cho Docker theo [hướng dẫn của Docker](https://docs.docker.com/engine/security/protect-access/).
 2. Chép `ca.pem`, `cert.pem`, `key.pem` của phía client vào `/etc/vdb/nodes/<tên node>/` trên máy điều phối, cho uid 10001 đọc được.
